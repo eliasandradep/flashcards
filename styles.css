@@ -238,6 +238,31 @@ main > * { max-width: 960px; margin-left: auto; margin-right: auto; }
 }
 .face .hint { text-align: center; font-size: 13px; color: var(--muted); }
 .face .num { position: absolute; top: 20px; right: 24px; font-weight: 700; color: #b6c4d4; font-size: 20px; }
+
+/* Edição no próprio cartão */
+.face-edit {
+  position: absolute; right: 14px; bottom: 12px; width: 38px; height: 38px;
+  border: 1px solid var(--line); border-radius: 10px; background: #fff;
+  color: var(--muted); font-size: 16px; padding: 0; opacity: .75;
+  transition: opacity .15s, color .15s, border-color .15s;
+}
+.face-edit:hover, .face-edit:focus-visible { opacity: 1; color: var(--navy); border-color: var(--navy-2); }
+.face.editing .face-edit { display: none; }
+.flash.is-editing { cursor: default; }
+.face.editing { border-color: var(--navy-2); box-shadow: 0 0 0 3px rgba(36, 80, 127, .12), 0 10px 30px rgba(23, 54, 93, .08); }
+.inline-edit {
+  width: 100%; resize: none; overflow: hidden;
+  font: inherit; font-size: inherit; line-height: 1.45; text-align: center; color: inherit;
+  padding: 10px 12px; border: 2px dashed #b6c4d4; border-radius: 12px; background: #fbfdff; outline: none;
+  user-select: text; -webkit-user-select: text; cursor: text;
+}
+.inline-edit:focus { border-style: solid; border-color: var(--navy-2); background: #fff; }
+.face .hint.edit-bar { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; }
+.inline-error { flex-basis: 100%; color: var(--hard); font-size: 13px; }
+.inline-tip { flex-basis: 100%; font-size: 12px; color: var(--muted); }
+.inline-tip:empty { display: none; }
+.face.saved { border-color: var(--easy); box-shadow: 0 0 0 3px rgba(47, 133, 90, .18); transition: border-color .3s, box-shadow .3s; }
+.actions.disabled { opacity: .35; pointer-events: none; }
 .actions { display: flex; justify-content: center; gap: 12px; margin-top: 22px; flex-wrap: wrap; }
 .actions .btn { min-width: 220px; }
 .rate { min-width: 140px; min-height: 56px; border: 0; color: #fff; padding: 10px 16px; border-radius: 10px; font-weight: 700; }

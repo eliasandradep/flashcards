@@ -596,7 +596,7 @@
       <div class="study-top">
         <button class="btn link" data-action="back" type="button">← Voltar</button>
         <span class="row" style="gap:4px">
-          <button class="btn link" data-action="edit-current" type="button" title="Editar frente e verso deste cartão">✎ Editar</button>
+          <button class="btn link" data-action="edit-current" type="button" title="Editar frente e verso deste cartão numa janela">✎ Editar os dois lados</button>
           <span>${done} de ${session.total}</span>
         </span>
       </div>
@@ -609,17 +609,21 @@
             ${card.num ? `<div class="num">${esc(card.num)}</div>` : ''}
             <div class="content">${esc(card.front)}</div>
             <div class="hint">${isTouch() ? 'Toque no cartão para ver a resposta' : 'Clique ou pressione espaço para ver a resposta'}</div>
+            <button class="face-edit" data-action="inline-edit" data-side="front" type="button"
+              title="Editar a ${esc(hFront.toLowerCase())} aqui no cartão" aria-label="Editar a frente">✎</button>
           </div>
           <div class="face back">
             <div class="label">${esc(hBack)}</div>
             <div class="section-name">${esc(card.front)}</div>
             <div class="content">${esc(card.back)}</div>
             <div class="hint">Como foi?</div>
+            <button class="face-edit" data-action="inline-edit" data-side="back" type="button"
+              title="Editar o ${esc(hBack.toLowerCase())} aqui no cartão" aria-label="Editar o verso">✎</button>
           </div>
         </div>
       </div>
       <div class="actions" id="actions"></div>
-      <div class="keys"><kbd>Espaço</kbd> virar · <kbd>1</kbd> fácil · <kbd>2</kbd> médio · <kbd>3</kbd> difícil · <kbd>Esc</kbd> sair</div>
+      <div class="keys"><kbd>Espaço</kbd> virar · <kbd>1</kbd> fácil · <kbd>2</kbd> médio · <kbd>3</kbd> difícil · <kbd>E</kbd> editar · <kbd>Esc</kbd> sair</div>
     </div>`;
     renderActions();
   }
@@ -635,12 +639,14 @@
   }
 
   function flip() {
+    if (session.editing) return; // editando um lado: o cartão não vira
     session.flipped = !session.flipped;
     document.getElementById('flash').classList.toggle('flipped', session.flipped);
     renderActions();
   }
 
   function rate(r) {
+    if (session.editing) return;
     const deck = db.decks[ui.deckId];
     const card = session.queue[session.pos];
     deck.ratings[card.id] = { r, t: Date.now() };
@@ -720,6 +726,27 @@
     return null;
   }
 
+  const normalizeText = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+
+  /**
+   * Aplica uma edição a um cartão (usada pela janela de edição e pela edição no próprio cartão).
+   * changes pode ter só front, só back ou os dois. Devolve uma mensagem de erro ou null se salvou.
+   */
+  function applyCardEdit(card, changes) {
+    const f = normalizeText('front' in changes ? changes.front : card.front);
+    const b = normalizeText('back' in changes ? changes.back : card.back);
+    if (!f || !b) return 'A frente e o verso não podem ficar vazios.';
+    if (f !== card.front || b !== card.back) {
+      if (!card.orig) card.orig = { front: card.front, back: card.back };
+      card.front = f;
+      card.back = b;
+      // Voltou a ser igual ao PDF: deixa de contar como editado
+      if (card.orig.front === f && card.orig.back === b) delete card.orig;
+      persist();
+    }
+    return null;
+  }
+
   /** Abre a janela de edição da frente e do verso. onSaved(card) é chamado depois de salvar. */
   function openCardEditor(cardId, onSaved) {
     const deck = db.decks[ui.deckId];
@@ -766,21 +793,12 @@
     };
 
     const save = () => {
-      const f = front.value.replace(/\s+/g, ' ').trim();
-      const b = back.value.replace(/\s+/g, ' ').trim();
-      if (!f || !b) {
-        error.textContent = 'A frente e o verso não podem ficar vazios.';
+      const problem = applyCardEdit(card, { front: front.value, back: back.value });
+      if (problem) {
+        error.textContent = problem;
         error.hidden = false;
-        (f ? back : front).focus();
+        (normalizeText(front.value) ? back : front).focus();
         return;
-      }
-      if (f !== card.front || b !== card.back) {
-        if (!card.orig) card.orig = { front: card.front, back: card.back };
-        card.front = f;
-        card.back = b;
-        // Voltou a ser igual ao PDF: deixa de contar como editado
-        if (card.orig.front === f && card.orig.back === b) delete card.orig;
-        persist();
       }
       close();
       if (onSaved) onSaved(card);
@@ -817,14 +835,89 @@
     }
   }
 
+  /** A fila da sessão guarda cópias dos cartões: atualiza todas as cópias deste. */
+  function syncSessionCard(card) {
+    session.queue.forEach((q) => { if (q.id === card.id) { q.front = card.front; q.back = card.back; } });
+  }
+
   function editCurrentCard() {
     const current = session && session.queue[session.pos];
     if (!current) return;
+    session.editing = null;
     openCardEditor(current.id, (card) => {
-      // A fila da sessão guarda cópias dos cartões: atualiza todas as cópias deste
-      session.queue.forEach((q) => { if (q.id === card.id) { q.front = card.front; q.back = card.back; } });
+      syncSessionCard(card);
       renderCard();
     });
+  }
+
+  /* ----- Edição no próprio cartão (frente ou verso, no lugar do texto) ----- */
+  function startInlineEdit(side) {
+    const current = session && session.queue[session.pos];
+    const face = app.querySelector(`.face.${side}`);
+    if (!current || !face || session.editing) return;
+    // Só edita o lado que está à vista
+    if ((side === 'back') !== session.flipped) return;
+
+    session.editing = side;
+    const [hFront, hBack] = current.section.headers;
+    face.classList.add('editing');
+    document.getElementById('flash').classList.add('is-editing');
+    document.getElementById('actions').classList.add('disabled');
+
+    face.querySelector('.content').innerHTML =
+      `<textarea class="inline-edit" rows="2" aria-label="Editar ${esc(side === 'front' ? hFront : hBack)}">${esc(current[side])}</textarea>`;
+    const hint = face.querySelector('.hint');
+    hint.classList.add('edit-bar');
+    hint.innerHTML = `
+      <div class="inline-error" role="alert" hidden></div>
+      <button class="btn" data-action="inline-cancel" type="button">Cancelar</button>
+      <button class="btn primary" data-action="inline-save" type="button">Salvar</button>
+      <div class="inline-tip">${isTouch() ? '' : '<kbd>Enter</kbd> salva · <kbd>Esc</kbd> cancela'}</div>`;
+
+    const ta = face.querySelector('.inline-edit');
+    const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 2 + 'px'; };
+    grow();
+    ta.addEventListener('input', grow);
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveInlineEdit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); cancelInlineEdit(); }
+    });
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+
+  function saveInlineEdit() {
+    const side = session && session.editing;
+    if (!side) return;
+    const current = session.queue[session.pos];
+    const found = findCard(db.decks[ui.deckId], current.id);
+    const ta = app.querySelector('.inline-edit');
+    const problem = found && applyCardEdit(found.card, { [side]: ta.value });
+    if (problem) {
+      const err = app.querySelector('.inline-error');
+      err.textContent = problem;
+      err.hidden = false;
+      ta.focus();
+      return;
+    }
+    if (found) syncSessionCard(found.card);
+    session.editing = null;
+    renderCard();
+    flashSaved(side);
+  }
+
+  function cancelInlineEdit() {
+    if (!session || !session.editing) return;
+    session.editing = null;
+    renderCard();
+  }
+
+  /** Mostra rapidamente que o lado foi salvo. */
+  function flashSaved(side) {
+    const face = app.querySelector(`.face.${side}`);
+    if (!face) return;
+    face.classList.add('saved');
+    setTimeout(() => face.classList.remove('saved'), 1400);
   }
 
   function editCardInTable(cardId) {
@@ -908,6 +1001,8 @@
   document.addEventListener('click', (e) => {
     const cell = e.target.closest('.hide-answers td.answer');
     if (cell) { cell.classList.toggle('shown'); return; }
+    // Cliques no campo de edição do cartão não podem virar o cartão
+    if (e.target.closest('.face.editing') && !e.target.closest('button')) return;
     const el = e.target.closest('[data-action]');
     if (!el) return;
     const { action: a, id } = el.dataset;
@@ -951,6 +1046,9 @@
       case 'table': go('table'); break;
       case 'edit-card': editCardInTable(id); break;
       case 'edit-current': editCurrentCard(); break;
+      case 'inline-edit': startInlineEdit(el.dataset.side); break;
+      case 'inline-save': saveInlineEdit(); break;
+      case 'inline-cancel': cancelInlineEdit(); break;
       case 'flip': flip(); break;
       case 'rate': rate(el.dataset.r); break;
       case 'redo-weak': startStudy({ cardIds: session.weak, doShuffle: true }); break;
@@ -970,6 +1068,11 @@
       return;
     }
     if (!session || session.finished || e.target.matches('input, textarea')) return;
+    if (session.editing) {
+      if (e.key === 'Escape') cancelInlineEdit();
+      return; // durante a edição, atalhos de estudo ficam desligados
+    }
+    if (e.key === 'e' || e.key === 'E') { e.preventDefault(); startInlineEdit(session.flipped ? 'back' : 'front'); return; }
     if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); flip(); }
     else if (e.key === 'Escape') go('deck');
     else if (session.flipped) {
