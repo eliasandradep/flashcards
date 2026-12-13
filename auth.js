@@ -9,9 +9,11 @@
  *   APP_USERS                 vários usuários: "ana:senha1,bruno:senha2"
  *   SESSION_SECRET            texto longo e aleatório que assina o cookie de sessão
  *
- * handle(request, env) devolve uma Response (login, redirecionamento, 401…)
+ * handle(request, env, { store }) devolve uma Response (login, redirecionamento, 401, /api/data…)
  * ou null quando o pedido está autorizado e o arquivo do app pode ser entregue.
+ * store: onde guardar os dados do usuário (ver storage.js); sem ele, usa o Redis se configurado.
  */
+import { handleData, redisStore } from './storage.js';
 
 const SESSION_COOKIE = 'fc_session';
 const USER_COOKIE = 'fc_user';          // só o nome, legível pelo app (para mostrar quem está logado)
@@ -156,7 +158,7 @@ export async function currentUser(request, env) {
   return readToken(getConfig(env), getCookie(request, SESSION_COOKIE));
 }
 
-export async function handle(request, env) {
+export async function handle(request, env, opts = {}) {
   const url = new URL(request.url);
   const path = url.pathname;
   const secure = url.protocol === 'https:' || request.headers.get('x-forwarded-proto') === 'https';
@@ -186,6 +188,16 @@ export async function handle(request, env) {
       status: user ? 200 : 401,
       headers: { 'content-type': 'application/json; charset=utf-8', ...SECURITY_HEADERS },
     });
+  }
+
+  if (path === '/api/data') {
+    if (!user) {
+      return new Response(JSON.stringify({ error: 'não autenticado' }), {
+        status: 401, headers: { 'content-type': 'application/json; charset=utf-8', ...SECURITY_HEADERS },
+      });
+    }
+    const store = opts.store !== undefined ? opts.store : redisStore(env);
+    return handleData(request, user.name.toLowerCase(), store);
   }
 
   if (user) return null; // autorizado: entrega o arquivo normalmente

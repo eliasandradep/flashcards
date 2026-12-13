@@ -57,11 +57,36 @@
   function uid() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); }
 
   const db = loadDb();
-  const persist = () => localStorage.setItem(STORE_KEY, JSON.stringify(db));
+  db.deleted = db.deleted || {};
+
+  /* ----- Sincronização com a conta (os mesmos dados no computador e no celular) ----- */
+  const SYNC_KEY = STORE_KEY + ':sync';
+  const CAN_SYNC = !!USER && location.protocol.startsWith('http');
+  // rev: versão do servidor que este aparelho já tem; dirty: há mudanças daqui ainda não enviadas
+  let syncMeta = null;
+  try { syncMeta = JSON.parse(localStorage.getItem(SYNC_KEY)); } catch { syncMeta = null; }
+  if (!syncMeta) syncMeta = { rev: 0, dirty: db.concursos.length > 0 || Object.keys(db.decks).length > 0 };
+  let syncState = 'idle';   // idle | ok | saving | checking | offline | error | unavailable
+  let syncBusy = false;
+  let syncTimer = null;
+  let changeSeq = 0;
+
+  const saveLocal = () => localStorage.setItem(STORE_KEY, JSON.stringify(db));
+  const saveMeta = () => localStorage.setItem(SYNC_KEY, JSON.stringify(syncMeta));
+  /** Grava neste aparelho e agenda o envio para a conta. */
+  const persist = () => {
+    db.savedAt = Date.now();
+    saveLocal();
+    changeSeq++;
+    syncMeta.dirty = true;
+    saveMeta();
+    scheduleSync(1500);
+  };
   // Baralhos de antes do dashboard ganham agenda de revisão a partir da última avaliação de cada cartão
   if (Object.values(db.decks).map((d) => FlashSRS.migrateDeck(d)).includes(true)) persist();
   const expanded = new Set(db.ui.expanded);
-  const saveExpanded = () => { db.ui.expanded = [...expanded]; persist(); };
+  // O que está aberto no menu é de cada aparelho: não precisa ir para a conta
+  const saveExpanded = () => { db.ui.expanded = [...expanded]; saveLocal(); };
 
   /** Localiza um nó da árvore pelo id. */
   function locate(id) {
@@ -266,7 +291,8 @@
           ? '<div class="side-empty">Nenhum concurso ainda. Crie o primeiro para organizar disciplinas e assuntos.</div>' : ''}
       </div>
       <div class="side-foot">
-        Backup dos dados (para passar a outro aparelho)
+        ${syncStatusHtml()}
+        Backup dos dados (arquivo)
         <div class="row">
           <button class="btn link" data-action="export" type="button">⤓ Exportar</button>
           <button class="btn link" data-action="import" type="button">⤒ Importar</button>
@@ -471,7 +497,9 @@
     const extra = decks.length ? ` e ${plural(decks.length, 'PDF importado', 'PDFs importados')} (com o histórico de estudo)` : '';
     const what = { concurso: 'o concurso', disciplina: 'a disciplina', assunto: 'o assunto' }[loc.kind];
     if (!confirm(`Excluir ${what} “${loc.node.nome}”${extra}?`)) return;
-    decks.forEach((d) => delete db.decks[d]);
+    const now = Date.now();
+    decks.forEach((d) => { delete db.decks[d]; db.deleted[d] = now; });
+    db.deleted[id] = now;
     if (loc.kind === 'concurso') db.concursos.splice(db.concursos.indexOf(loc.node), 1);
     else if (loc.kind === 'disciplina') loc.concurso.disciplinas.splice(loc.concurso.disciplinas.indexOf(loc.node), 1);
     else loc.disciplina.assuntos.splice(loc.disciplina.assuntos.indexOf(loc.node), 1);
@@ -1046,6 +1074,7 @@
     const loc = locateDeck(id);
     if (!d || !confirm(`Excluir os flashcards “${d.title}” e o histórico de estudo?\n\nDepois disso o assunto fica vazio e você pode importar outro PDF.`)) return;
     delete db.decks[id];
+    db.deleted[id] = Date.now();
     if (loc) loc.assunto.decks = loc.assunto.decks.filter((x) => x !== id);
     persist();
     render();
@@ -1359,6 +1388,7 @@
       if (!card.orig) card.orig = { front: card.front, back: card.back };
       card.front = f;
       card.back = b;
+      card.editedAt = Date.now(); // na sincronização, vale a edição mais recente
       // Voltou a ser igual ao PDF: deixa de contar como editado
       if (card.orig.front === f && card.orig.back === b) delete card.orig;
       persist();
@@ -1582,9 +1612,10 @@
       const parsed = JSON.parse(await f.text());
       const data = parsed.data || parsed;
       if (!Array.isArray(data.concursos) || typeof data.decks !== 'object') throw new Error('formato inválido');
-      if (!confirm('Importar este backup? Os concursos, flashcards e o histórico deste aparelho serão substituídos pelos do arquivo.')) return;
+      if (!confirm('Importar este backup? Os concursos, flashcards e o histórico da sua conta (em todos os aparelhos) serão substituídos pelos do arquivo.')) return;
       Object.keys(db).forEach((k) => delete db[k]);
       Object.assign(db, data, { ui: data.ui || { expanded: [] } });
+      db.deleted = db.deleted || {};
       expanded.clear();
       db.ui.expanded.forEach((id) => expanded.add(id));
       persist();
@@ -1593,6 +1624,128 @@
       alert('Não foi possível importar o backup: ' + err.message);
     }
   });
+
+  /* =================== Sincronização =================== */
+  const syncPayload = () => ({ concursos: db.concursos, decks: db.decks, deleted: db.deleted, savedAt: db.savedAt || 0 });
+
+  function scheduleSync(delay) {
+    if (!CAN_SYNC || syncState === 'unavailable') return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(syncNow, delay);
+  }
+
+  function setSync(state) {
+    if (state === syncState) return;
+    syncState = state;
+    const el = document.getElementById('sync-status');
+    if (el) el.outerHTML = syncStatusHtml();
+  }
+
+  function syncStatusHtml() {
+    if (!CAN_SYNC) return '';
+    const s = {
+      idle: ['', 'Conectando à sua conta…'],
+      checking: ['', 'Buscando atualizações…'],
+      saving: ['', 'Salvando na sua conta…'],
+      ok: ['ok', '✓ Sincronizado com a sua conta'],
+      offline: ['warn', 'Sem internet: as mudanças ficam neste aparelho e serão enviadas quando a conexão voltar.'],
+      error: ['warn', 'Não foi possível sincronizar agora. O app tenta de novo sozinho.'],
+      toolarge: ['warn', 'Os dados passaram do limite de envio. Eles continuam salvos neste aparelho.'],
+      unavailable: ['warn', 'Sincronização desligada: o servidor ainda não tem banco de dados configurado. Os dados ficam só neste aparelho.'],
+    }[syncState] || ['', ''];
+    const pending = syncMeta.dirty && ['ok', 'checking', 'idle'].includes(syncState) ? ' · mudanças a enviar' : '';
+    return `<div class="sync-status ${s[0]}" id="sync-status" role="status">${esc(s[1] + pending)}</div>`;
+  }
+
+  /** Troca os dados deste aparelho pelos recebidos (mantém o que é só deste aparelho, como o menu aberto). */
+  function replaceData(next) {
+    db.concursos = next.concursos || [];
+    db.decks = next.decks || {};
+    db.deleted = next.deleted || {};
+    db.savedAt = next.savedAt || 0;
+    Object.values(db.decks).forEach((d) => FlashSRS.migrateDeck(d));
+    saveLocal();
+    // Atualiza a tela sem atrapalhar quem está estudando ou editando
+    const busy = ui.view === 'study' || ui.editing || document.body.classList.contains('modal-open');
+    if (busy) { if (!ui.editing) renderSidebar(); }
+    else render();
+  }
+
+  /** Envia as mudanças deste aparelho ou busca as do servidor. */
+  async function syncNow() {
+    if (!CAN_SYNC || syncBusy || syncState === 'unavailable') return;
+    clearTimeout(syncTimer);
+    if (!navigator.onLine) { setSync('offline'); return; }
+    syncBusy = true;
+    let retryIn = 0;
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        if (!syncMeta.dirty) {
+          setSync(syncState === 'ok' ? 'ok' : 'checking');
+          const res = await fetch('/api/data', { cache: 'no-store', credentials: 'same-origin' });
+          if (await handleSyncError(res)) return;
+          const cur = await res.json();
+          // Só troca os dados se outro aparelho salvou algo (e se nada mudou aqui enquanto isso)
+          if (cur.rev !== syncMeta.rev && !syncMeta.dirty) {
+            if (cur.data) replaceData(cur.data);
+            syncMeta.rev = cur.rev;
+            saveMeta();
+          }
+          break;
+        }
+        setSync('saving');
+        const seq = changeSeq;
+        const res = await fetch('/api/data', {
+          method: 'PUT', cache: 'no-store', credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ baseRev: syncMeta.rev, data: syncPayload() }),
+        });
+        if (res.status === 409) {
+          // Outro aparelho salvou antes: junta as duas versões e envia de novo
+          const cur = await res.json();
+          if (cur.data) replaceData(FlashSync.merge(syncPayload(), cur.data));
+          syncMeta.rev = cur.rev;
+          saveMeta();
+          continue;
+        }
+        if (await handleSyncError(res)) return;
+        const { rev } = await res.json();
+        syncMeta.rev = rev;
+        if (seq === changeSeq) syncMeta.dirty = false; // se mudou algo durante o envio, envia de novo
+        saveMeta();
+        if (!syncMeta.dirty) break;
+      }
+      setSync('ok');
+    } catch (err) {
+      console.warn('Sincronização:', err);
+      setSync(navigator.onLine ? 'error' : 'offline');
+      retryIn = 20000;
+    } finally {
+      syncBusy = false;
+    }
+    if (retryIn) scheduleSync(retryIn);
+    else if (syncMeta.dirty) scheduleSync(1500);
+  }
+
+  /** Trata as respostas de erro do servidor. Devolve true se a sincronização deve parar aqui. */
+  async function handleSyncError(res) {
+    if (res.ok) return false;
+    if (res.status === 401) { location.href = '/login'; return true; }
+    if (res.status === 503) { setSync('unavailable'); return true; }
+    if (res.status === 413) { setSync('toolarge'); return true; }
+    throw new Error('HTTP ' + res.status);
+  }
+
+  if (CAN_SYNC) {
+    window.addEventListener('online', () => syncNow());
+    window.addEventListener('offline', () => setSync('offline'));
+    document.addEventListener('visibilitychange', () => {
+      // Ao voltar para o app, busca o que foi feito no outro aparelho; ao sair, envia o que falta
+      if (document.visibilityState === 'visible' || syncMeta.dirty) syncNow();
+    });
+    // Com o app aberto nos dois aparelhos, confere de tempos em tempos
+    setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 60000);
+  }
 
   /* =================== Sessão do usuário =================== */
   function renderUserBox() {
@@ -1757,4 +1910,5 @@
 
   renderUserBox();
   render();
+  if (CAN_SYNC) syncNow();
 })();

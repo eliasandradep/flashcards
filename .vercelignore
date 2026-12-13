@@ -3,3 +3,5 @@ server.js
 .env
 .env.*
 README.md
+data/
+file-store.js

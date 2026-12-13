@@ -611,3 +611,8 @@ body.modal-open { overflow: hidden; }
   .actions-cell .btn + .btn { margin: 6px 0 0; }
 }
 .drop-note { margin: 18px 0 0; font-size: 13px; }
+
+/* Situação da sincronização (rodapé do menu) */
+.sync-status { font-size: 12px; line-height: 1.4; color: var(--muted); margin-bottom: 10px; padding: 6px 8px; border-radius: 6px; background: var(--stripe); }
+.sync-status.ok { color: #1d5c3c; background: #e6f3ec; }
+.sync-status.warn { color: #7a4a00; background: #fdf1dc; }

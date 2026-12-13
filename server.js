@@ -13,9 +13,14 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { handle, parseUsers } from './auth.js';
+import { redisStore } from './storage.js';
+import { fileStore } from './file-store.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || process.argv[2] || 8080);
+// Dados dos usuários (sincronização entre aparelhos): Redis se configurado, senão arquivos em DATA_DIR
+const DATA_DIR = path.resolve(ROOT, process.env.DATA_DIR || 'data');
+const store = redisStore(process.env) || fileStore(DATA_DIR);
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -27,7 +32,7 @@ const TYPES = {
   '.png': 'image/png',
 };
 // Só estes arquivos são públicos para o navegador (server.js, auth.js, .env etc. nunca são entregues)
-const STATIC = /^\/(index\.html|styles\.css|app\.js|parser\.js|srs\.js|charts\.js|sw\.js|manifest\.webmanifest|(lib|icons)\/[\w.-]+)?$/;
+const STATIC = /^\/(index\.html|styles\.css|app\.js|parser\.js|srs\.js|charts\.js|sync\.js|sw\.js|manifest\.webmanifest|(lib|icons)\/[\w.-]+)?$/;
 
 /** Converte o pedido do Node para um Request padrão da web (o mesmo formato usado no Vercel). */
 function toWebRequest(req) {
@@ -80,7 +85,7 @@ async function serveStatic(req, res) {
 
 http.createServer(async (req, res) => {
   try {
-    const authResponse = await handle(toWebRequest(req), process.env);
+    const authResponse = await handle(toWebRequest(req), process.env, { store });
     if (authResponse) return await sendWebResponse(res, authResponse);
     await serveStatic(req, res);
   } catch (err) {
@@ -99,5 +104,6 @@ http.createServer(async (req, res) => {
   }
   if (!users.size) console.warn('ATENÇÃO: nenhum usuário configurado (APP_USER/APP_PASSWORD ou APP_USERS). O app vai mostrar "Configuração pendente".');
   else console.log(`  Usuários: ${[...users.values()].map((u) => u.name).join(', ')}`);
+  console.log(redisStore(process.env) ? '  Dados sincronizados no Redis (Upstash)' : `  Dados sincronizados em ${DATA_DIR}`);
   if (!process.env.SESSION_SECRET) console.warn('ATENÇÃO: defina SESSION_SECRET (texto longo e aleatório) para assinar as sessões.');
 });

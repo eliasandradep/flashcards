@@ -56,6 +56,26 @@ O `server.js` não é enviado para lá (`.vercelignore`).
 
 Depois de mudar as variáveis no Vercel, faça um novo deploy para que elas valham.
 
+## Os mesmos dados em todos os aparelhos (sincronização)
+
+Os flashcards, o histórico de estudo e a organização (concursos, disciplinas e assuntos) ficam
+guardados na conta de cada usuário no servidor. Entrando com o mesmo usuário no computador e no
+celular, os dois veem os mesmos dados. Sem internet, o app continua funcionando e envia as mudanças
+quando a conexão voltar; se os dois aparelhos mudaram algo nesse meio-tempo, as mudanças são unidas.
+
+O rodapé do menu lateral mostra a situação: "Sincronizado com a sua conta", "Sem internet"…
+
+**Vercel** — precisa de um banco Redis (gratuito):
+
+1. No projeto, abra **Storage › Create Database** (ou **Marketplace**) e escolha **Upstash › Redis**.
+2. Crie o banco (plano gratuito) e conecte-o ao projeto (todos os ambientes).
+   O Vercel cria sozinho as variáveis `KV_REST_API_URL` e `KV_REST_API_TOKEN`.
+3. Faça um novo deploy (**Deployments › ⋯ › Redeploy**).
+
+**Railway / computador** — sem Redis, os dados ficam em arquivos na pasta `data/` (ou em `DATA_DIR`).
+No Railway, crie um **Volume** e aponte `DATA_DIR` para ele; sem volume, os dados somem a cada deploy.
+Também é possível usar o mesmo Redis da Upstash, cadastrando `KV_REST_API_URL` e `KV_REST_API_TOKEN`.
+
 ## Instalar no celular ou tablet
 
 Abra o endereço `https://…` publicado e entre com usuário e senha.
@@ -71,6 +91,9 @@ Abra o endereço `https://…` publicado e entre com usuário e senha.
 | `parser.js` | lê o PDF e reconstrói as tabelas como flashcards |
 | `lib/` | pdf.js (leitor de PDF), incluído para funcionar sem internet |
 | `auth.js` | login, sessão e proteção das rotas (comum ao Railway e ao Vercel) |
+| `storage.js`, `file-store.js` | dados de cada usuário no servidor (Redis ou arquivos) |
+| `sync.js` | junta as mudanças de dois aparelhos |
+| `srs.js`, `charts.js` | revisão espaçada e gráficos dos painéis |
 | `server.js` | servidor Node (Railway e uso local) |
 | `middleware.js` | proteção no Vercel |
 | `sw.js`, `manifest.webmanifest`, `icons/` | instalação na tela inicial e modo offline |
