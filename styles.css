@@ -93,6 +93,14 @@ main > * { max-width: 960px; margin-left: auto; margin-right: auto; }
 }
 .tree { flex: 1; }
 .backdrop { display: none; }
+
+/* Telas grandes: o botão ☰ esconde e mostra o menu fixo */
+@media (min-width: 901px) {
+  .menu-btn { display: block; }
+  .menu-btn:hover { background: rgba(255, 255, 255, .12); }
+  .sidebar { transition: margin-left .22s ease, visibility .22s; }
+  body.sidebar-hidden .sidebar { margin-left: -300px; visibility: hidden; }
+}
 .side-head {
   display: flex; justify-content: space-between; align-items: center;
   padding: 0 8px 10px; font-size: 12px; font-weight: 700; letter-spacing: .06em;
@@ -602,3 +610,4 @@ body.modal-open { overflow: hidden; }
   .actions-cell .btn { display: block; width: 100%; }
   .actions-cell .btn + .btn { margin: 6px 0 0; }
 }
+.drop-note { margin: 18px 0 0; font-size: 13px; }

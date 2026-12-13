@@ -976,8 +976,8 @@
           : 'Arraste o PDF aqui ou escolha o arquivo. As tabelas de pergunta e resposta viram cartões deste assunto.'}</p>
         ${msg && !msg.error ? '' : '<button class="btn primary" data-action="pick" type="button">Escolher PDF</button>'}
         ${msg && msg.error ? `<div class="error">${esc(msg.text)}</div>` : ''}
-      </div>
-      <p class="note">Cada assunto recebe um arquivo de flashcards. Depois de importado, é só clicar no assunto para estudar.</p>`;
+        <p class="note drop-note">Cada assunto recebe um arquivo de flashcards. Depois de importado, é só clicar no assunto para estudar.</p>
+      </div>`;
 
     const drop = document.getElementById('drop');
     drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
@@ -1629,7 +1629,7 @@
 
     switch (a) {
       case 'home': go('home', { assuntoId: null, deckId: null }); break;
-      case 'toggle-sidebar': document.body.classList.toggle('sidebar-open'); break;
+      case 'toggle-sidebar': toggleSidebar(); break;
       case 'close-sidebar': document.body.classList.remove('sidebar-open'); break;
       case 'logout': logout(); break;
       case 'export': exportBackup(); break;
@@ -1694,9 +1694,45 @@
     }
   });
 
+  /* ----- Esconder e mostrar o menu lateral ----- */
+  // Telas grandes: o menu fica fixo ao lado e pode ser escondido (a escolha fica salva no aparelho).
+  // Celular e tablet em pé: o menu é uma gaveta que abre por cima do conteúdo.
+  const wide = matchMedia('(min-width: 901px)');
+  const HIDE_KEY = 'flashcards.sidebarHidden';
+  const menuBtn = document.querySelector('.menu-btn');
+  if (localStorage.getItem(HIDE_KEY) === '1') document.body.classList.add('sidebar-hidden');
+
+  function toggleSidebar() {
+    if (wide.matches) {
+      const hidden = document.body.classList.toggle('sidebar-hidden');
+      localStorage.setItem(HIDE_KEY, hidden ? '1' : '0');
+    } else {
+      document.body.classList.toggle('sidebar-open');
+    }
+  }
+
+  /** Mantém o rótulo do botão ☰ de acordo com o estado do menu (para leitores de tela e dica). */
+  function syncMenuBtn() {
+    const visible = wide.matches
+      ? !document.body.classList.contains('sidebar-hidden')
+      : document.body.classList.contains('sidebar-open');
+    const label = wide.matches
+      ? (visible ? 'Esconder menu' : 'Mostrar menu')
+      : (visible ? 'Fechar menu' : 'Abrir menu');
+    menuBtn.setAttribute('aria-expanded', String(visible));
+    menuBtn.setAttribute('aria-label', label);
+    menuBtn.title = label;
+    // Menu escondido não deve receber foco pelo Tab
+    sidebar.inert = !visible;
+  }
+  menuBtn.setAttribute('aria-controls', 'sidebar');
+  new MutationObserver(syncMenuBtn).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  syncMenuBtn();
+
   // Ao girar o tablet ou aumentar a janela, a gaveta aberta deixa de fazer sentido
-  matchMedia('(min-width: 901px)').addEventListener('change', (e) => {
+  wide.addEventListener('change', (e) => {
     if (e.matches) document.body.classList.remove('sidebar-open');
+    syncMenuBtn();
   });
 
   document.addEventListener('keydown', (e) => {
