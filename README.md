@@ -1,0 +1,76 @@
+# Flashcards para concursos
+
+Importa PDFs de flashcards (tabelas de pergunta e resposta) e organiza o estudo por
+**concurso › disciplina › assunto**. Funciona no computador, no celular e no tablet, e pode
+ser instalado na tela inicial. O acesso é protegido por usuário e senha.
+
+## Usuários e senhas
+
+O login é verificado no servidor. Os usuários ficam em variáveis de ambiente, e não no código:
+
+| Variável | Para que serve |
+| --- | --- |
+| `APP_USER` e `APP_PASSWORD` | um único usuário |
+| `APP_USERS` | vários usuários: `elias:senha1,maria:senha2` (a senha não pode ter vírgula) |
+| `SESSION_SECRET` | texto longo e aleatório que assina as sessões (obrigatório na prática) |
+
+Para gerar um `SESSION_SECRET`:
+
+```
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+- A sessão dura 30 dias. Trocar a senha de um usuário encerra as sessões dele em todos os aparelhos.
+- Trocar o `SESSION_SECRET` encerra as sessões de todos.
+- Depois de 8 tentativas erradas, o login fica bloqueado por 15 minutos para aquele IP.
+- Cada usuário tem os próprios concursos e o próprio histórico de estudo, mesmo dividindo o aparelho.
+  Os dados ficam no navegador de cada aparelho. Use **Exportar/Importar** no menu para levá-los a outro aparelho.
+
+## Rodar no computador
+
+1. Instale o Node.js 20 ou mais novo.
+2. Copie `.env.example` para `.env` e preencha o usuário, a senha e o `SESSION_SECRET`.
+3. Rode `npm install` e depois `npm run dev`.
+4. Abra `http://localhost:8080`. O terminal também mostra o endereço para abrir no celular pela mesma rede Wi-Fi.
+
+## Publicar no Railway
+
+1. Suba o projeto para um repositório no GitHub. O `.gitignore` já impede que o `.env` vá junto.
+2. No Railway, crie um projeto com **Deploy from GitHub repo** e escolha o repositório.
+3. Em **Variables**, cadastre `APP_USER`, `APP_PASSWORD` (ou `APP_USERS`) e `SESSION_SECRET`.
+4. Em **Settings › Networking**, clique em **Generate Domain** para ter o endereço `https://…`.
+
+O Railway roda `npm start` (o `server.js`) e define a porta sozinho.
+
+## Publicar no Vercel
+
+1. Suba o projeto para um repositório no GitHub.
+2. No Vercel, use **Add New › Project** e importe o repositório.
+   - Framework Preset: **Other**.
+   - Deixe Build Command e Output Directory vazios.
+3. Em **Environment Variables**, cadastre as mesmas variáveis do Railway.
+4. Clique em **Deploy**.
+
+No Vercel, quem protege o app é o `middleware.js`, que usa a mesma lógica do `auth.js`.
+O `server.js` não é enviado para lá (`.vercelignore`).
+
+Depois de mudar as variáveis no Vercel, faça um novo deploy para que elas valham.
+
+## Instalar no celular ou tablet
+
+Abra o endereço `https://…` publicado e entre com usuário e senha.
+
+- **iPhone/iPad (Safari):** toque em Compartilhar › **Adicionar à Tela de Início**.
+- **Android (Chrome):** abra o menu › **Instalar app**.
+
+## Arquivos
+
+| Arquivo | Função |
+| --- | --- |
+| `index.html`, `styles.css`, `app.js` | interface do app |
+| `parser.js` | lê o PDF e reconstrói as tabelas como flashcards |
+| `lib/` | pdf.js (leitor de PDF), incluído para funcionar sem internet |
+| `auth.js` | login, sessão e proteção das rotas (comum ao Railway e ao Vercel) |
+| `server.js` | servidor Node (Railway e uso local) |
+| `middleware.js` | proteção no Vercel |
+| `sw.js`, `manifest.webmanifest`, `icons/` | instalação na tela inicial e modo offline |

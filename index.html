@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Flashcards para concursos</title>
+  <meta name="description" content="Flashcards para concursos importados de PDF, organizados por concurso, disciplina e assunto.">
+  <meta name="theme-color" content="#17365d">
+
+  <!-- Instalação como app (Android, iPhone, iPad) -->
+  <script>
+    // O manifesto só é lido em http/https (aberto direto do disco, o navegador o recusa)
+    if (location.protocol.startsWith('http')) document.write('<link rel="manifest" href="manifest.webmanifest">');
+  </script>
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Flashcards">
+
+  <link rel="stylesheet" href="styles.css">
+  <script src="lib/pdf.min.js"></script>
+  <script src="parser.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <button class="menu-btn" data-action="toggle-sidebar" type="button" aria-label="Abrir menu">☰</button>
+    <button class="brand" data-action="home" type="button">Flashcards</button>
+    <nav class="crumbs" id="crumbs"></nav>
+    <div class="user-box" id="user-box"></div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar"></aside>
+    <div class="backdrop" data-action="close-sidebar"></div>
+    <main id="app"></main>
+  </div>
+
+  <input type="file" id="file-input" accept="application/pdf,.pdf" hidden>
+  <input type="file" id="backup-input" accept="application/json,.json" hidden>
+  <script src="app.js"></script>
+  <script>
+    // Funcionamento offline e instalação (só em http/https; não se aplica ao abrir o arquivo direto)
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+    }
+  </script>
+</body>
+</html>

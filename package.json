@@ -1,0 +1,17 @@
+{
+  "name": "flashcards-concursos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Flashcards para concursos importados de PDF, com login.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --env-file=.env server.js"
+  },
+  "engines": {
+    "node": ">=20.6"
+  },
+  "dependencies": {
+    "@vercel/functions": "^4.0.0"
+  }
+}

@@ -1,0 +1,3 @@
+# Guarda os arquivos de texto com quebra de linha LF (padrão dos servidores Linux do Railway/Vercel)
+* text=auto eol=lf
+*.png binary

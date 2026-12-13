@@ -1,0 +1,5 @@
+# No Vercel quem protege o app é o middleware.js; o servidor Node é só para Railway/uso local.
+server.js
+.env
+.env.*
+README.md
