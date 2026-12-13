@@ -27,7 +27,7 @@ const TYPES = {
   '.png': 'image/png',
 };
 // Só estes arquivos são públicos para o navegador (server.js, auth.js, .env etc. nunca são entregues)
-const STATIC = /^\/(index\.html|styles\.css|app\.js|parser\.js|sw\.js|manifest\.webmanifest|(lib|icons)\/[\w.-]+)?$/;
+const STATIC = /^\/(index\.html|styles\.css|app\.js|parser\.js|srs\.js|charts\.js|sw\.js|manifest\.webmanifest|(lib|icons)\/[\w.-]+)?$/;
 
 /** Converte o pedido do Node para um Request padrão da web (o mesmo formato usado no Vercel). */
 function toWebRequest(req) {

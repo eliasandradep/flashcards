@@ -58,6 +58,8 @@
 
   const db = loadDb();
   const persist = () => localStorage.setItem(STORE_KEY, JSON.stringify(db));
+  // Baralhos de antes do dashboard ganham agenda de revisão a partir da última avaliação de cada cartão
+  if (Object.values(db.decks).map((d) => FlashSRS.migrateDeck(d)).includes(true)) persist();
   const expanded = new Set(db.ui.expanded);
   const saveExpanded = () => { db.ui.expanded = [...expanded]; persist(); };
 
@@ -87,6 +89,24 @@
     if (kind === 'assunto') return node.decks;
     return childrenOf(kind, node).flatMap((ch) => decksOfNode(LEVELS[kind].child, ch));
   }
+  /** Cartões de estudo de uma disciplina (ou só de um assunto dela), com o baralho de origem. */
+  function itemsOf(disc, onlyAssuntoId) {
+    const items = [];
+    for (const a of disc.assuntos) {
+      if (onlyAssuntoId && a.id !== onlyAssuntoId) continue;
+      for (const deckId of a.decks) {
+        const deck = db.decks[deckId];
+        if (!deck) continue;
+        for (const section of studySections(deck)) {
+          for (const card of section.cards) items.push({ deckId, deck, assuntoId: a.id, assuntoNome: a.nome, section, card });
+        }
+      }
+    }
+    return items;
+  }
+  const isDue = (it, t) => { const s = it.deck.srs && it.deck.srs[it.card.id]; return !!s && s.d <= t; };
+  const dueCount = (disc) => { const t = today(); return itemsOf(disc).filter((it) => isDue(it, t)).length; };
+
   const cardCount = (deckIds) => deckIds.reduce((n, id) => {
     const d = db.decks[id];
     return n + (d ? studySections(d).reduce((t, s) => t + s.cards.length, 0) : 0);
@@ -95,14 +115,15 @@
   /* =================== Utilidades =================== */
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const today = () => new Date().toISOString().slice(0, 10);
-  const addDays = (iso, n) => {
-    const d = new Date(iso + 'T12:00:00');
-    d.setDate(d.getDate() + n);
-    return d.toISOString().slice(0, 10);
-  };
+  // Datas no fuso do aparelho (antes usava UTC e "virava o dia" às 21h no Brasil)
+  const today = FlashSRS.today;
+  const addDays = FlashSRS.addDays;
   const fmtDate = (iso) => new Date(iso + 'T12:00:00')
     .toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
+  const fmtDay = (iso) => { const [, m, d] = iso.split('-'); return `${d}/${m}`; };
+  const fmtWeekday = (iso) => new Date(iso + 'T12:00:00')
+    .toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: 'short' });
+  const fmtNum = (n) => Number(n).toLocaleString('pt-BR');
   const shuffle = (arr) => {
     const a = arr.slice();
     for (let i = a.length - 1; i > 0; i--) {
@@ -124,7 +145,9 @@
 
   /* =================== Estado da interface =================== */
   const ui = {
-    view: 'home',        // home | assunto | deck | study | table
+    view: 'home',        // home | dashboard | assunto | deck | study | table
+    discId: null,        // disciplina aberta no dashboard
+    dashRange: 30,       // período dos gráficos de evolução (dias)
     assuntoId: null,
     deckId: null,
     editing: null,       // { mode: 'new'|'rename', kind, id?, parentId? }
@@ -144,9 +167,16 @@
     // Se o item aberto foi excluído, volta ao início
     if (ui.assuntoId && !locate(ui.assuntoId)) Object.assign(ui, { view: 'home', assuntoId: null, deckId: null });
     if (ui.deckId && !db.decks[ui.deckId] && ui.view !== 'assunto' && ui.view !== 'home') ui.view = 'assunto';
+    if (ui.discId && !locate(ui.discId)) Object.assign(ui, { view: ui.view === 'dashboard' ? 'home' : ui.view, discId: null });
+    if (ui.view === 'assunto' && ui.assuntoId) {
+      const only = decksOf(locate(ui.assuntoId).assunto);
+      if (only.length === 1) Object.assign(ui, { view: 'deck', deckId: only[0] });
+    }
+    FlashCharts.hideTip();
     renderSidebar();
     renderCrumbs();
-    if (ui.view === 'assunto') renderAssunto();
+    if (ui.view === 'dashboard') renderDashboard();
+    else if (ui.view === 'assunto') renderAssunto();
     else if (ui.view === 'deck') renderDeck();
     else if (ui.view === 'table') renderTable();
     else if (ui.view === 'study') renderCard();
@@ -165,7 +195,9 @@
       const renaming = ed && ed.mode === 'rename' && ed.id === node.id;
       const kids = childrenOf(kind, node);
       const count = kind === 'assunto' ? cardCount(node.decks) : null;
-      const active = kind === 'assunto' && ui.assuntoId === node.id;
+      const due = kind === 'disciplina' ? dueCount(node) : 0;
+      const active = (kind === 'assunto' && ui.assuntoId === node.id && ui.view !== 'dashboard') ||
+        (kind === 'disciplina' && ui.discId === node.id && ui.view === 'dashboard');
 
       // Disciplinas podem ser arrastadas para mudar a ordem (quando há mais de uma no concurso)
       const parent = kind === 'disciplina' ? locate(node.id).concurso : null;
@@ -183,8 +215,11 @@
         : '<span class="toggle"></span>';
       if (renaming) html += input(node.nome, kind);
       else {
-        html += `<button class="name" data-action="${kind === 'assunto' ? 'open-assunto' : 'toggle'}" data-id="${node.id}" type="button" title="${esc(node.nome)}">${esc(node.nome)}</button>`;
+        const action = { assunto: 'open-assunto', disciplina: 'open-disc', concurso: 'toggle' }[kind];
+        const tip = kind === 'disciplina' ? `Abrir o painel de ${node.nome}` : node.nome;
+        html += `<button class="name" data-action="${action}" data-id="${node.id}" type="button" title="${esc(tip)}">${esc(node.nome)}</button>`;
         if (count) html += `<span class="badge">${count}</span>`;
+        if (due) html += `<span class="badge due" title="${plural(due, 'cartão para revisar hoje', 'cartões para revisar hoje')}">${fmtNum(due)}</span>`;
         html += '<span class="tools">';
         if (lv.child) html += `<button data-action="new" data-kind="${lv.child}" data-parent="${node.id}" type="button" title="Nova ${LEVELS[lv.child].label}">＋</button>`;
         html += `<button data-action="rename" data-kind="${kind}" data-id="${node.id}" type="button" title="Renomear">✎</button>`;
@@ -424,11 +459,62 @@
 
   function renderCrumbs() {
     const parts = [];
-    const loc = ui.assuntoId && locate(ui.assuntoId);
-    if (loc) parts.push(loc.concurso.nome, loc.disciplina.nome, loc.assunto.nome);
-    const deck = ui.deckId && db.decks[ui.deckId];
-    if (deck && ui.view !== 'assunto') parts.push(deck.title);
+    const fromDash = ui.view === 'dashboard' || (ui.view === 'study' && session && session.returnTo === 'dashboard');
+    const dloc = fromDash && ui.discId && locate(ui.discId);
+    if (dloc) {
+      parts.push(dloc.concurso.nome, dloc.disciplina.nome, ui.view === 'study' ? 'Revisão' : 'Painel');
+    } else {
+      const loc = ui.assuntoId && locate(ui.assuntoId);
+      if (loc) parts.push(loc.concurso.nome, loc.disciplina.nome, loc.assunto.nome);
+      const deck = ui.deckId && db.decks[ui.deckId];
+      if (deck && ui.view !== 'assunto') parts.push(deck.title);
+    }
     crumbs.innerHTML = parts.map((p) => `<span>${esc(p)}</span>`).join('');
+  }
+
+  /* =================== Navegação disciplina → assunto → flashcards =================== */
+  /** PDFs que ainda existem num assunto. */
+  const decksOf = (assunto) => assunto.decks.filter((id) => db.decks[id]);
+
+  /**
+   * Clique na disciplina: mostra os assuntos dela (no menu) e abre o painel.
+   * No menu lateral, um segundo clique na disciplina já aberta recolhe os assuntos.
+   */
+  function openDisciplina(id, fromSidebar) {
+    const loc = locate(id);
+    if (!loc) return;
+    if (fromSidebar && ui.view === 'dashboard' && ui.discId === id && expanded.has(id)) {
+      expanded.delete(id);
+      saveExpanded();
+      renderSidebar();
+      return;
+    }
+    expanded.add(loc.concurso.id);
+    expanded.add(id);
+    saveExpanded();
+    go('dashboard', { discId: id, assuntoId: null, deckId: null });
+    // No celular/tablet o menu fica aberto mostrando os assuntos, para tocar num deles em seguida
+    if (fromSidebar && loc.disciplina.assuntos.length) document.body.classList.add('sidebar-open');
+  }
+
+  /** Clique no assunto: abre os flashcards; sem PDF ainda, abre a importação. */
+  function openAssunto(id) {
+    const loc = locate(id);
+    if (!loc) return;
+    expanded.add(loc.concurso.id);
+    expanded.add(loc.disciplina.id);
+    saveExpanded();
+    const decks = decksOf(loc.assunto);
+    if (decks.length === 1) go('deck', { assuntoId: id, deckId: decks[0], discId: loc.disciplina.id });
+    else go('assunto', { assuntoId: id, deckId: null, discId: loc.disciplina.id });
+  }
+
+  /** "Voltar" na tela dos flashcards: vai para a disciplina (ou para a lista, se o assunto tiver vários PDFs antigos). */
+  function backFromDeck() {
+    const loc = ui.assuntoId && locate(ui.assuntoId);
+    if (!loc) return go('home');
+    if (decksOf(loc.assunto).length > 1) go('assunto', { deckId: null });
+    else go('dashboard', { discId: loc.disciplina.id, assuntoId: null, deckId: null });
   }
 
   /* =================== Início =================== */
@@ -447,25 +533,340 @@
         </div>`;
       return;
     }
+    // Situação de cada disciplina (para os cartões e o resumo do dia)
+    const t = today();
+    const rows = db.concursos.map((c) => ({
+      c,
+      discs: c.disciplinas.map((d) => {
+        const items = itemsOf(d);
+        const counts = { dominado: 0, aprendendo: 0, revisar: 0, novo: 0 };
+        for (const it of items) counts[FlashSRS.cardStatus(it.deck.srs && it.deck.srs[it.card.id], t)]++;
+        return { d, total: items.length, counts };
+      }),
+    }));
+    const allDue = rows.flatMap((r) => r.discs).reduce((n, x) => n + x.counts.revisar, 0);
+    const dueDiscs = rows.flatMap((r) => r.discs.filter((x) => x.counts.revisar).map((x) => ({ ...x, c: r.c })));
+
     app.innerHTML = `
       <div class="overview">
         <h1>Seus estudos</h1>
-        ${db.concursos.map((c) => {
-          const assuntos = c.disciplinas.flatMap((d) => d.assuntos.map((a) => ({ d, a })));
-          return `<section class="ov-conc">
+        <div class="today-banner ${allDue ? 'is-due' : ''}">
+          <span class="status-icon" aria-hidden="true">${allDue ? '⏰' : '✓'}</span>
+          <div>
+            <strong>${allDue ? `${plural(allDue, 'cartão para revisar hoje', 'cartões para revisar hoje')}` : 'Nenhuma revisão pendente hoje'}</strong>
+            <div class="muted">${allDue
+              ? dueDiscs.map((x) => `${esc(x.d.nome)} (${fmtNum(x.counts.revisar)})`).join(' · ')
+              : 'Abra uma disciplina para ver a evolução e estudar cartões novos.'}</div>
+          </div>
+        </div>
+        <div class="legend status-legend" id="ov-legend"></div>
+        ${rows.map(({ c, discs }) => `
+          <section class="ov-conc">
             <h2>${esc(c.nome)}</h2>
-            ${assuntos.length ? `<div class="ov-grid">${assuntos.map(({ d, a }) => {
-              const n = cardCount(a.decks);
-              return `<button class="ov-card" data-action="open-assunto" data-id="${a.id}" type="button">
-                <div class="d">${esc(d.nome)}</div>
-                <div class="a">${esc(a.nome)}</div>
-                <div class="n">${n ? plural(n, 'cartão', 'cartões') : 'Nenhum PDF importado'}</div>
-              </button>`;
-            }).join('')}</div>`
-            : `<p class="note">Sem assuntos ainda. Use o ＋ ao lado de uma disciplina no menu lateral.</p>`}
-          </section>`;
-        }).join('')}
+            ${discs.length ? `<div class="ov-grid">${discs.map(({ d, total, counts }) => `
+              <button class="ov-card" data-action="open-disc" data-id="${d.id}" type="button">
+                <div class="a">${esc(d.nome)}</div>
+                <div class="n">${total ? plural(total, 'cartão', 'cartões') + ` · ${Math.round((counts.dominado / total) * 100)}% dominados` : 'Nenhum PDF importado ainda'}</div>
+                ${total ? `<div class="ov-bar" data-disc="${d.id}"></div>` : ''}
+                ${counts.revisar ? `<div class="due-chip"><span aria-hidden="true">⏰</span> ${plural(counts.revisar, 'para revisar', 'para revisar')}</div>` : ''}
+              </button>`).join('')}</div>`
+            : '<p class="note">Sem disciplinas ainda. Use o ＋ ao lado do concurso no menu lateral.</p>'}
+          </section>`).join('')}
       </div>`;
+
+    // Barras finas de situação + uma legenda só para todas
+    for (const { discs } of rows) {
+      for (const { d, total, counts } of discs) {
+        const box = total && app.querySelector(`.ov-bar[data-disc="${CSS.escape(d.id)}"]`);
+        if (box) FlashCharts.segmented(box, statusParts(counts), { ariaLabel: `Situação dos cartões de ${d.nome}` });
+      }
+    }
+    if (app.querySelector('.ov-bar')) FlashCharts.legend(document.getElementById('ov-legend'), statusParts({}));
+  }
+
+  /* =================== Dashboard da disciplina =================== */
+  // Cores validadas para daltonismo (ver charts.js); os números ficam sempre na cor do texto
+  const STATUS = [
+    { key: 'dominado', name: 'Dominados', color: '#1b64be', ink: '#fff' },
+    { key: 'aprendendo', name: 'Aprendendo', color: '#6aabf1', ink: '#0b0b0b' },
+    { key: 'revisar', name: 'Para revisar', color: '#f47230', ink: '#fff' },
+    { key: 'novo', name: 'Não estudados', color: '#c9d3de', ink: '#0b0b0b' },
+  ];
+  const RATING_SERIES = [
+    { key: 'facil', name: 'Fácil', color: '#2a7a52' },
+    { key: 'medio', name: 'Médio', color: '#d99a22' },
+    { key: 'dificil', name: 'Difícil', color: '#b83232' },
+  ];
+  const statusParts = (counts) => STATUS.map((s) => ({ ...s, value: counts[s.key] || 0 }));
+
+  function renderDashboard() {
+    const loc = locate(ui.discId);
+    const disc = loc.disciplina;
+    const items = itemsOf(disc);
+
+    const head = `
+      <div class="deck-head dash-head">
+        <div class="eyebrow">${esc(loc.concurso.nome)}</div>
+        <h1>${esc(disc.nome)}</h1>
+      </div>`;
+
+    if (!items.length) {
+      app.innerHTML = `${head}
+        <div class="empty-state">
+          <h2>Ainda não há cartões nesta disciplina</h2>
+          <p>Importe um PDF de flashcards em um dos assuntos para acompanhar aqui a evolução e as revisões.</p>
+          <div class="row" style="justify-content:center">
+            ${disc.assuntos.map((a) => `<button class="btn" data-action="open-assunto" data-id="${a.id}" type="button">${esc(a.nome)}</button>`).join('')}
+            <button class="btn primary" data-action="new" data-kind="assunto" data-parent="${disc.id}" type="button">＋ Novo assunto</button>
+          </div>
+        </div>`;
+      return;
+    }
+
+    const st = FlashSRS.computeStats(items, { rangeDays: ui.dashRange });
+    const due = st.counts.revisar;
+    const novos = st.counts.novo;
+    const pctMastered = Math.round((st.counts.dominado / st.total) * 100);
+
+    // Situação do dia: está na hora de revisar?
+    let status;
+    if (due) {
+      status = {
+        cls: 'is-due', icon: '⏰', title: 'Hora de revisar',
+        text: st.overdue ? `${plural(st.overdue, 'cartão está atrasado', 'cartões estão atrasados')} desde dias anteriores.` : 'Revise hoje para manter a memória em dia.',
+      };
+    } else if (!st.studiedEver) {
+      status = { cls: 'is-new', icon: '●', title: 'Comece a estudar', text: `${plural(novos, 'cartão novo espera', 'cartões novos esperam')} por você.` };
+    } else {
+      status = {
+        cls: 'is-ok', icon: '✓', title: 'Revisões em dia',
+        text: st.nextDue
+          ? `Próxima revisão: ${fmtWeekday(st.nextDue)} (${plural(st.nextDueCount, 'cartão', 'cartões')}).`
+          : 'Nenhuma revisão agendada.',
+      };
+    }
+
+    const acc = st.accuracy7;
+    const accDelta = acc != null && st.accuracyPrev7 != null ? acc - st.accuracyPrev7 : null;
+    const deltaHtml = accDelta == null ? '<span class="muted">sem semana anterior para comparar</span>'
+      : accDelta === 0 ? '<span class="muted">igual à semana anterior</span>'
+      : `<span class="delta ${accDelta > 0 ? 'up' : 'down'}"><span aria-hidden="true">${accDelta > 0 ? '▲' : '▼'}</span> ${Math.abs(accDelta)} p.p. vs. 7 dias anteriores</span>`;
+
+    const rangeLabel = `${ui.dashRange} dias`;
+    const dailyData = st.daily.map((d) => ({
+      label: d.day === st.today ? 'hoje' : fmtDay(d.day),
+      title: d.day === st.today ? `Hoje, ${fmtDay(d.day)}` : fmtWeekday(d.day),
+      values: d,
+    }));
+    const evoData = st.evolution.map((d) => ({
+      label: d.day === st.today ? 'hoje' : fmtDay(d.day),
+      title: d.day === st.today ? `Hoje, ${fmtDay(d.day)}` : fmtWeekday(d.day),
+      values: d,
+    }));
+    const fcData = st.forecast.map((d, i) => ({
+      label: i === 0 ? 'hoje' : i === 1 ? 'amanhã' : fmtDay(d.day),
+      title: i === 0 ? 'Hoje (inclui atrasados)' : i === 1 ? `Amanhã, ${fmtDay(d.day)}` : fmtWeekday(d.day),
+      values: { value: d.value },
+    }));
+    const fcMax = st.forecast.reduce((b, d, i) => (d.value > st.forecast[b].value ? i : b), 0);
+    const EVO_SERIES = [
+      { key: 'estudados', name: 'Estudados', color: '#6aabf1' },
+      { key: 'dominados', name: 'Dominados', color: '#1b64be' },
+    ];
+
+    const tableView = (caption, headers, rowsHtml) => `
+      <details class="table-view">
+        <summary>Ver dados em tabela</summary>
+        <div class="table-scroll"><table class="data-table">
+          <caption class="sr-only">${esc(caption)}</caption>
+          <thead><tr>${headers.map((h) => `<th scope="col">${esc(h)}</th>`).join('')}</tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table></div>
+      </details>`;
+
+    app.innerHTML = `${head}
+      <section class="dash-hero ${status.cls}">
+        <div class="hero-main">
+          <div class="hero-label">Para revisar hoje</div>
+          <div class="hero-figure">${fmtNum(due)}</div>
+          <div class="hero-status"><span class="status-icon" aria-hidden="true">${status.icon}</span>
+            <div><strong>${esc(status.title)}</strong><div class="muted">${esc(status.text)}</div></div>
+          </div>
+        </div>
+        <div class="hero-actions">
+          ${due ? `<button class="btn primary big" data-action="dash-review" type="button">Revisar agora (${fmtNum(due)})</button>` : ''}
+          ${novos ? `<button class="btn ${due ? '' : 'primary'} big" data-action="dash-new" type="button">Estudar novos (${fmtNum(novos)})</button>` : ''}
+          ${!due && !novos ? `<button class="btn big" data-action="dash-all" type="button">Revisar tudo (${fmtNum(st.total)})</button>` : ''}
+        </div>
+      </section>
+
+      <section class="panel">
+        <h3>Assuntos</h3>
+        <p class="chart-sub">Clique no assunto para abrir os flashcards e estudar</p>
+        <div class="legend" id="leg-assuntos"></div>
+        <div class="table-scroll">
+          <table class="data-table assunto-table">
+            <thead><tr><th scope="col">Assunto</th><th scope="col">Situação</th><th scope="col" class="num">Para revisar</th><th scope="col" class="num col-wide">Dominados</th><th scope="col" class="col-wide">Último estudo</th><th scope="col"><span class="sr-only">Ações</span></th></tr></thead>
+            <tbody>${disc.assuntos.map((as) => {
+              const a = st.assuntos.find((x) => x.id === as.id);
+              if (!a) return `
+              <tr>
+                <td><button class="link-btn" data-action="open-assunto" data-id="${as.id}" type="button">${esc(as.nome)}</button>
+                  <div class="muted small">sem flashcards</div></td>
+                <td colspan="2" class="muted small">Importe o PDF de flashcards deste assunto.</td><td class="col-wide"></td><td class="col-wide"></td>
+                <td class="num"><button class="btn small" data-action="open-assunto" data-id="${as.id}" type="button">Importar PDF</button></td>
+              </tr>`;
+              return `
+              <tr>
+                <td><button class="link-btn" data-action="open-assunto" data-id="${a.id}" type="button">${esc(a.nome)}</button>
+                  <div class="muted small">${plural(a.total, 'cartão', 'cartões')}</div></td>
+                <td class="bar-cell"><div class="row-bar" data-assunto="${a.id}"></div></td>
+                <td class="num tnum">${a.counts.revisar ? `<strong>${fmtNum(a.counts.revisar)}</strong>` : '<span class="muted">0</span>'}</td>
+                <td class="num tnum col-wide">${Math.round((a.counts.dominado / a.total) * 100)}%</td>
+                <td class="col-wide">${a.last ? fmtDate(FlashSRS.dateOf(a.last)) : '<span class="muted">nunca</span>'}</td>
+                <td class="num actions-cell">${a.counts.revisar
+                  ? `<button class="btn small" data-action="dash-review-assunto" data-id="${a.id}" type="button">Revisar</button>` : ''}
+                  <button class="btn small primary" data-action="open-assunto" data-id="${a.id}" type="button">Estudar</button></td>
+              </tr>`;
+            }).join('')}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="kpis" aria-label="Indicadores">
+        <div class="kpi">
+          <div class="kpi-label">Revisados hoje</div>
+          <div class="kpi-value">${fmtNum(st.reviewedToday)}</div>
+          <div class="kpi-sub muted">${st.reviewsToday ? plural(st.reviewsToday, 'avaliação', 'avaliações') + ' no total' : 'nenhuma revisão ainda hoje'}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Acerto em 7 dias</div>
+          <div class="kpi-value">${acc == null ? '–' : acc + '%'}</div>
+          <div class="kpi-sub">${acc == null ? '<span class="muted">sem revisões na semana</span>' : deltaHtml}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Dominados</div>
+          <div class="kpi-value">${pctMastered}%</div>
+          <div class="kpi-sub muted">${fmtNum(st.counts.dominado)} de ${plural(st.total, 'cartão', 'cartões')}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Sequência de estudo</div>
+          <div class="kpi-value">${plural(st.streak, 'dia', 'dias')}</div>
+          <div class="kpi-sub muted">${st.streak ? 'seguidos estudando esta disciplina' : 'estude hoje para começar'}</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h3>Situação dos cartões</h3>
+        <div id="dash-status"></div>
+        <div class="legend" id="dash-status-legend"></div>
+        <p class="note">Dominado: o próximo intervalo de revisão é de 15 dias ou mais. Aprendendo: já estudado, com revisão agendada.</p>
+        ${tableView('Situação dos cartões', ['Situação', 'Cartões', '%'],
+          STATUS.map((s) => `<tr><td>${s.name}</td><td class="tnum">${fmtNum(st.counts[s.key])}</td><td class="tnum">${Math.round((st.counts[s.key] / st.total) * 100)}%</td></tr>`).join(''))}
+      </section>
+
+      <div class="dash-filter" role="group" aria-label="Período dos gráficos de evolução">
+        <span class="muted">Evolução:</span>
+        ${[30, 90].map((n) => `<button class="seg-btn ${ui.dashRange === n ? 'on' : ''}" data-action="dash-range" data-range="${n}" type="button" aria-pressed="${ui.dashRange === n}">Últimos ${n} dias</button>`).join('')}
+      </div>
+
+      <div class="dash-grid">
+        <section class="panel">
+          <h3>Revisões por dia</h3>
+          <p class="chart-sub">Cartões avaliados em cada dia, por avaliação · ${rangeLabel}</p>
+          <div class="legend" id="leg-daily"></div>
+          <div class="chart" id="chart-daily"></div>
+          ${tableView('Revisões por dia', ['Dia', 'Fácil', 'Médio', 'Difícil', 'Total'],
+            st.daily.filter((d) => d.facil + d.medio + d.dificil).reverse().map((d) =>
+              `<tr><td>${fmtWeekday(d.day)}</td><td class="tnum">${d.facil}</td><td class="tnum">${d.medio}</td><td class="tnum">${d.dificil}</td><td class="tnum">${d.facil + d.medio + d.dificil}</td></tr>`).join('') ||
+              '<tr><td colspan="5">Nenhuma revisão no período.</td></tr>')}
+        </section>
+
+        <section class="panel">
+          <h3>Cartões estudados e dominados</h3>
+          <p class="chart-sub">Total acumulado ao fim de cada dia · ${rangeLabel}</p>
+          <div class="legend" id="leg-evo"></div>
+          <div class="chart" id="chart-evo"></div>
+          ${tableView('Cartões estudados e dominados', ['Dia', 'Estudados', 'Dominados'],
+            st.evolution.slice().reverse().map((d) => `<tr><td>${fmtWeekday(d.day)}</td><td class="tnum">${d.estudados}</td><td class="tnum">${d.dominados}</td></tr>`).join(''))}
+        </section>
+      </div>
+
+      <section class="panel">
+        <h3>Próximas revisões</h3>
+        <p class="chart-sub">Cartões que vencem em cada um dos próximos 14 dias (hoje inclui os atrasados)</p>
+        <div class="chart" id="chart-forecast"></div>
+        ${tableView('Próximas revisões', ['Dia', 'Cartões'],
+          fcData.map((d) => `<tr><td>${esc(d.title)}</td><td class="tnum">${d.values.value}</td></tr>`).join(''))}
+      </section>
+
+      <section class="panel">
+        <h3>Pontos de atenção</h3>
+        ${st.attention.length ? `
+          <p class="chart-sub">Os cartões em que você mais marcou “Difícil”</p>
+          <ol class="attention">${st.attention.map((it) => `
+            <li>
+              <div class="att-q">${esc(it.card.front)}</div>
+              <div class="muted small">${esc(it.assuntoNome)} · ${plural(it.state.e, 'erro', 'erros')} em ${plural(it.state.n, 'revisão', 'revisões')} · última: ${esc(RATINGS[it.state.r] ? RATINGS[it.state.r].label : '–')}</div>
+            </li>`).join('')}</ol>
+          <button class="btn" data-action="dash-attention" type="button">Revisar estes ${plural(st.attention.length, 'cartão', 'cartões')}</button>`
+        : '<p class="note" style="margin-top:0">Nenhum cartão marcado como difícil até agora.</p>'}
+      </section>
+
+      <details class="panel how">
+        <summary>Como funciona a revisão</summary>
+        <p>Cada avaliação define quando o cartão volta, seguindo os intervalos de revisão espaçada (1, 3, 7, 15, 30 e 60 dias):</p>
+        <ul>
+          <li><b>Difícil</b>: o cartão volta amanhã.</li>
+          <li><b>Médio</b>: volta em até 3 dias (se for a primeira vez, amanhã).</li>
+          <li><b>Fácil</b>: o intervalo aumenta: 3 → 7 → 15 → 30 → 60 dias.</li>
+        </ul>
+        <p>O cartão conta como <b>dominado</b> quando o intervalo chega a 15 dias ou mais. Se você errar, ele volta a ser revisado logo.</p>
+      </details>`;
+
+    // Gráficos
+    FlashCharts.segmented(document.getElementById('dash-status'), statusParts(st.counts),
+      { tall: true, legend: document.getElementById('dash-status-legend'), ariaLabel: 'Situação dos cartões' });
+    FlashCharts.legend(document.getElementById('leg-daily'), RATING_SERIES, 'rect');
+    FlashCharts.columns(document.getElementById('chart-daily'), dailyData, RATING_SERIES, {
+      ariaLabel: `Revisões por dia nos últimos ${ui.dashRange} dias`,
+      emptyText: 'Nenhuma revisão neste período',
+      labelIndexes: [dailyData.reduce((b, d, i, arr) => {
+        const tot = (x) => x.values.facil + x.values.medio + x.values.dificil;
+        return tot(d) > tot(arr[b]) ? i : b;
+      }, 0)],
+    });
+    FlashCharts.legend(document.getElementById('leg-evo'), EVO_SERIES, 'line');
+    FlashCharts.lines(document.getElementById('chart-evo'), evoData, EVO_SERIES, {
+      ariaLabel: `Cartões estudados e dominados nos últimos ${ui.dashRange} dias`,
+    });
+    FlashCharts.columns(document.getElementById('chart-forecast'), fcData,
+      [{ key: 'value', name: 'cartões para revisar', color: '#f47230' }], {
+        height: 180,
+        ariaLabel: 'Próximas revisões nos próximos 14 dias',
+        emptyText: 'Nada agendado para os próximos 14 dias',
+        labelIndexes: [...new Set([0, fcMax])],
+        xLabelEvery: window.innerWidth < 640 ? 3 : 1,
+        xLabelFrom: 'start',
+      });
+    for (const a of st.assuntos) {
+      const box = app.querySelector(`.row-bar[data-assunto="${CSS.escape(a.id)}"]`);
+      if (box) FlashCharts.segmented(box, statusParts(a.counts), { ariaLabel: `Situação de ${a.nome}` });
+    }
+    FlashCharts.legend(document.getElementById('leg-assuntos'), STATUS, 'rect');
+  }
+
+  /** Inicia uma sessão de estudo a partir do dashboard. */
+  function startDashSession(filter, { order = 'due' } = {}) {
+    const disc = locate(ui.discId).disciplina;
+    const t = today();
+    let items = itemsOf(disc).filter((it) => filter(it, t));
+    if (!items.length) { alert('Nenhum cartão para estudar agora.'); return; }
+    if (order === 'due') {
+      // Os mais atrasados primeiro; entre os do mesmo dia, ordem aleatória
+      items = shuffle(items).sort((a, b) => a.deck.srs[a.card.id].d.localeCompare(b.deck.srs[b.card.id].d));
+    } else if (order === 'shuffle') items = shuffle(items);
+    startSession(items.map((it) => ({ ...it.card, section: it.section, deckId: it.deckId })), 'dashboard');
   }
 
   /* =================== Assunto =================== */
@@ -473,26 +874,23 @@
     const loc = locate(ui.assuntoId);
     const a = loc.assunto;
     const msg = ui.message;
-    app.innerHTML = `
+    const decks = decksOf(a);
+    const head = `
+      <div class="study-top">
+        <button class="btn link" data-action="open-disc" data-id="${loc.disciplina.id}" type="button">← Voltar à disciplina</button>
+      </div>
       <div class="deck-head">
         <div class="eyebrow">${esc(loc.concurso.nome)} · ${esc(loc.disciplina.nome)}</div>
         <h1>${esc(a.nome)}</h1>
-      </div>
+      </div>`;
 
-      <div class="drop" id="drop">
-        <h2>Importar flashcards em PDF</h2>
-        <p>${msg && !msg.error ? esc(msg.text) : isTouch()
-          ? 'Toque em “Escolher PDF” e selecione o arquivo (no iPhone e iPad, pelo app Arquivos). As tabelas de pergunta e resposta viram cartões deste assunto.'
-          : 'Arraste o PDF aqui ou escolha o arquivo. As tabelas de pergunta e resposta viram cartões deste assunto.'}</p>
-        ${msg && !msg.error ? '' : '<button class="btn primary" data-action="pick" type="button">Escolher PDF</button>'}
-        ${msg && msg.error ? `<div class="error">${esc(msg.text)}</div>` : ''}
-      </div>
-
+    // Dados antigos: assunto com mais de um PDF. Mostra a lista, sem permitir importar outro.
+    if (decks.length > 1) {
+      app.innerHTML = `${head}
       <section class="saved">
         <h2>Flashcards deste assunto</h2>
-        ${a.decks.length ? a.decks.map((id) => {
+        ${decks.map((id) => {
           const d = db.decks[id];
-          if (!d) return '';
           const n = studySections(d).reduce((t, s) => t + s.cards.length, 0);
           const last = d.studyDays.at(-1);
           return `<div class="saved-item">
@@ -502,8 +900,21 @@
             </button>
             <button class="btn link" data-action="delete-deck" data-id="${esc(id)}" type="button">Excluir</button>
           </div>`;
-        }).join('') : '<p class="note">Nenhum PDF importado neste assunto ainda.</p>'}
+        }).join('')}
       </section>`;
+      return;
+    }
+
+    app.innerHTML = `${head}
+      <div class="drop" id="drop">
+        <h2>Importar flashcards em PDF</h2>
+        <p>${msg && !msg.error ? esc(msg.text) : isTouch()
+          ? 'Toque em “Escolher PDF” e selecione o arquivo (no iPhone e iPad, pelo app Arquivos). As tabelas de pergunta e resposta viram cartões deste assunto.'
+          : 'Arraste o PDF aqui ou escolha o arquivo. As tabelas de pergunta e resposta viram cartões deste assunto.'}</p>
+        ${msg && !msg.error ? '' : '<button class="btn primary" data-action="pick" type="button">Escolher PDF</button>'}
+        ${msg && msg.error ? `<div class="error">${esc(msg.text)}</div>` : ''}
+      </div>
+      <p class="note">Cada assunto recebe um arquivo de flashcards. Depois de importado, é só clicar no assunto para estudar.</p>`;
 
     const drop = document.getElementById('drop');
     drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
@@ -521,6 +932,11 @@
     const assuntoId = ui.assuntoId;
     const loc = locate(assuntoId);
     if (!loc) return;
+    if (decksOf(loc.assunto).length) {
+      // O assunto já tem flashcards: não aceita outro PDF (para trocar, exclua os atuais antes)
+      alert('Este assunto já tem flashcards importados. Para usar outro PDF, clique em “Excluir estes flashcards” no fim da tela dos flashcards.');
+      return;
+    }
     ui.message = { text: 'Lendo “' + file.name + '”…' };
     render();
     try {
@@ -531,12 +947,8 @@
         ui.message = { text: 'Não encontrei tabelas de flashcards neste PDF. O app espera tabelas de duas colunas (frente e verso), como no modelo.', error: true };
         return render();
       }
-      // Reimportar o mesmo arquivo no mesmo assunto atualiza o conteúdo e mantém o histórico e as edições
-      const existing = loc.assunto.decks.find((id) =>
-        db.decks[id] && db.decks[id].fileName === file.name && db.decks[id].fileSize === file.size);
-      const id = existing || uid();
-      const old = db.decks[id];
-      if (old) carryEdits(old.sections, parsed.sections);
+      const id = uid();
+      loc.assunto.decks = []; // remove referências a PDFs que já não existem
       db.decks[id] = {
         id,
         fileName: file.name,
@@ -545,35 +957,20 @@
         subtitle: parsed.subtitle,
         sections: parsed.sections,
         importedAt: new Date().toISOString(),
-        ratings: old?.ratings || {},
-        studyDays: old?.studyDays || [],
-        selected: old?.selected || null,
+        ratings: {},
+        srs: {},
+        log: [],
+        studyDays: [],
+        selected: null,
       };
-      if (!existing) loc.assunto.decks.push(id);
+      loc.assunto.decks.push(id);
       persist();
-      go('deck', { assuntoId, deckId: id });
+      go('deck', { assuntoId, deckId: id, discId: loc.disciplina.id });
     } catch (err) {
       console.error(err);
       ui.message = { text: 'Não foi possível ler o PDF: ' + err.message, error: true };
       render();
     }
-  }
-
-  /**
-   * Leva as edições do usuário para a nova importação. Só vale quando o texto do PDF
-   * daquele cartão não mudou; se o próprio PDF foi corrigido, prevalece o texto novo.
-   */
-  function carryEdits(oldSections, newSections) {
-    const edited = new Map();
-    oldSections.forEach((s) => s.cards.forEach((c) => { if (c.orig) edited.set(c.id, c); }));
-    newSections.forEach((s) => s.cards.forEach((c) => {
-      const o = edited.get(c.id);
-      if (o && o.orig.front === c.front && o.orig.back === c.back) {
-        c.orig = o.orig;
-        c.front = o.front;
-        c.back = o.back;
-      }
-    }));
   }
 
   fileInput.addEventListener('change', () => {
@@ -584,7 +981,7 @@
   function deleteDeck(id) {
     const d = db.decks[id];
     const loc = locateDeck(id);
-    if (!d || !confirm(`Excluir os flashcards “${d.title}” e o histórico de estudo?`)) return;
+    if (!d || !confirm(`Excluir os flashcards “${d.title}” e o histórico de estudo?\n\nDepois disso o assunto fica vazio e você pode importar outro PDF.`)) return;
     delete db.decks[id];
     if (loc) loc.assunto.decks = loc.assunto.decks.filter((x) => x !== id);
     persist();
@@ -644,7 +1041,7 @@
 
     app.innerHTML = `
       <div class="study-top">
-        <button class="btn link" data-action="back-assunto" type="button">← Voltar ao assunto</button>
+        <button class="btn link" data-action="back-assunto" type="button">← Voltar à disciplina</button>
       </div>
       <div class="deck-head">
         <h1>${esc(deck.title)}</h1>
@@ -686,6 +1083,11 @@
         ${deck.studyDays.length ? '' : '<p class="note">As datas começam a contar na primeira sessão de estudo.</p>'}
         ${plan.notes.map((n) => `<p class="note">${esc(n)}</p>`).join('')}
       </div>` : ''}
+
+      <div class="deck-foot">
+        <span class="muted small">Arquivo: ${esc(deck.fileName)} · importado em ${fmtDate(FlashSRS.dateOf(Date.parse(deck.importedAt)))}</span>
+        <button class="btn link danger" data-action="delete-deck" data-id="${esc(deck.id)}" type="button">Excluir estes flashcards</button>
+      </div>
     `;
 
     app.querySelectorAll('[data-sec]').forEach((cb) => cb.addEventListener('change', () => {
@@ -715,13 +1117,26 @@
     else if (weakOnly) cards = cards.filter((c) => ['medio', 'dificil'].includes(deck.ratings[c.id]?.r));
     if (!cards.length) { alert('Nenhum cartão para estudar com esses filtros.'); return; }
     if (doShuffle) cards = shuffle(cards);
-    if (!deck.studyDays.includes(today())) { deck.studyDays.push(today()); persist(); }
-    session = { queue: cards, pos: 0, flipped: false, results: {}, requeued: new Set(), total: cards.length };
+    startSession(cards.map((c) => ({ ...c, deckId: ui.deckId })), 'deck');
+  }
+
+  /** Sessão com cartões de um ou vários PDFs; cada cartão leva o deckId de origem. */
+  function startSession(cards, returnTo) {
+    session = { queue: cards, pos: 0, flipped: false, results: {}, requeued: new Set(), total: cards.length, returnTo };
     go('study');
   }
 
+  /** Sai da sessão de volta de onde ela começou (painel da disciplina ou PDF). */
+  function leaveStudy() {
+    const to = session && session.returnTo === 'dashboard' && ui.discId ? 'dashboard' : 'deck';
+    go(to);
+  }
+
+  // Chave do resultado na sessão: o mesmo id de cartão pode existir em PDFs diferentes
+  const resKey = (card) => card.deckId + '|' + card.id;
+
   function renderCard() {
-    if (!session) return go('deck');
+    if (!session) return leaveStudy();
     const card = session.queue[session.pos];
     if (!card) return renderSummary();
     const done = Object.keys(session.results).length;
@@ -781,14 +1196,21 @@
 
   function rate(r) {
     if (session.editing) return;
-    const deck = db.decks[ui.deckId];
     const card = session.queue[session.pos];
-    deck.ratings[card.id] = { r, t: Date.now() };
-    persist();
-    if (!(card.id in session.results)) session.results[card.id] = r;
+    const deck = db.decks[card.deckId];
+    const key = resKey(card);
+    const first = !(key in session.results);
+    if (deck) {
+      // Só a primeira avaliação da sessão conta para a agenda; a repetição do difícil é treino
+      if (first) FlashSRS.recordReview(deck, card.id, r);
+      else deck.ratings[card.id] = { r, t: Date.now() };
+      if (!deck.studyDays.includes(today())) deck.studyDays.push(today());
+      persist();
+    }
+    if (first) session.results[key] = r;
     // Cartão difícil volta mais adiante na mesma sessão (uma vez)
-    if (r === 'dificil' && !session.requeued.has(card.id)) {
-      session.requeued.add(card.id);
+    if (r === 'dificil' && !session.requeued.has(key)) {
+      session.requeued.add(key);
       session.queue.splice(Math.min(session.pos + 4, session.queue.length), 0, card);
     }
     session.pos++;
@@ -799,19 +1221,20 @@
   function renderSummary() {
     const res = Object.values(session.results);
     const count = (k) => res.filter((x) => x === k).length;
-    session.weak = Object.entries(session.results).filter(([, r]) => r !== 'facil').map(([id]) => id);
+    session.weak = Object.entries(session.results).filter(([, r]) => r !== 'facil').map(([k]) => k);
     session.finished = true;
+    const backLabel = session.returnTo === 'dashboard' ? 'Voltar ao painel' : 'Voltar aos flashcards';
     app.innerHTML = `
       <div class="summary">
         <h1>Sessão concluída</h1>
         <div class="stats">
-          <div class="stat" style="color:var(--easy)"><b>${count('facil')}</b>Fácil</div>
-          <div class="stat" style="color:var(--medium)"><b>${count('medio')}</b>Médio</div>
-          <div class="stat" style="color:var(--hard)"><b>${count('dificil')}</b>Difícil</div>
+          <div class="stat"><b>${count('facil')}</b><span class="stat-key"><i class="swatch" style="background:var(--easy)"></i>Fácil</span></div>
+          <div class="stat"><b>${count('medio')}</b><span class="stat-key"><i class="swatch" style="background:var(--medium)"></i>Médio</span></div>
+          <div class="stat"><b>${count('dificil')}</b><span class="stat-key"><i class="swatch" style="background:var(--hard)"></i>Difícil</span></div>
         </div>
         <div class="row" style="justify-content:center">
           ${session.weak.length ? `<button class="btn primary" data-action="redo-weak" type="button">Revisar médios e difíceis (${session.weak.length})</button>` : ''}
-          <button class="btn" data-action="back" type="button">Voltar aos flashcards</button>
+          <button class="btn" data-action="back" type="button">${backLabel}</button>
         </div>
       </div>`;
   }
@@ -882,8 +1305,8 @@
   }
 
   /** Abre a janela de edição da frente e do verso. onSaved(card) é chamado depois de salvar. */
-  function openCardEditor(cardId, onSaved) {
-    const deck = db.decks[ui.deckId];
+  function openCardEditor(deckId, cardId, onSaved) {
+    const deck = db.decks[deckId];
     const found = deck && findCard(deck, cardId);
     if (!found) return;
     const { card, section } = found;
@@ -971,14 +1394,15 @@
 
   /** A fila da sessão guarda cópias dos cartões: atualiza todas as cópias deste. */
   function syncSessionCard(card) {
-    session.queue.forEach((q) => { if (q.id === card.id) { q.front = card.front; q.back = card.back; } });
+    const deckId = session.queue[session.pos] && session.queue[session.pos].deckId;
+    session.queue.forEach((q) => { if (q.id === card.id && q.deckId === deckId) { q.front = card.front; q.back = card.back; } });
   }
 
   function editCurrentCard() {
     const current = session && session.queue[session.pos];
     if (!current) return;
     session.editing = null;
-    openCardEditor(current.id, (card) => {
+    openCardEditor(current.deckId, current.id, (card) => {
       syncSessionCard(card);
       renderCard();
     });
@@ -1024,7 +1448,7 @@
     const side = session && session.editing;
     if (!side) return;
     const current = session.queue[session.pos];
-    const found = findCard(db.decks[ui.deckId], current.id);
+    const found = db.decks[current.deckId] && findCard(db.decks[current.deckId], current.id);
     const ta = app.querySelector('.inline-edit');
     const problem = found && applyCardEdit(found.card, { [side]: ta.value });
     if (problem) {
@@ -1055,7 +1479,7 @@
   }
 
   function editCardInTable(cardId) {
-    openCardEditor(cardId, (card) => {
+    openCardEditor(ui.deckId, cardId, (card) => {
       const row = app.querySelector(`tr[data-card="${CSS.escape(card.id)}"]`);
       const { section } = findCard(db.decks[ui.deckId], card.id);
       if (row) {
@@ -1164,10 +1588,10 @@
         renderSidebar();
         break;
       case 'remove': removeNode(id); break;
-      case 'open-assunto': go('assunto', { assuntoId: id, deckId: null }); break;
+      case 'open-assunto': openAssunto(id); break;
       case 'open-deck': go('deck', { deckId: id }); break;
       case 'delete-deck': deleteDeck(id); break;
-      case 'back-assunto': go('assunto', { deckId: null }); break;
+      case 'back-assunto': backFromDeck(); break;
       case 'pick': fileInput.click(); break;
       case 'sel-all': setAllSections(true); break;
       case 'sel-none': setAllSections(false); break;
@@ -1185,8 +1609,27 @@
       case 'inline-cancel': cancelInlineEdit(); break;
       case 'flip': flip(); break;
       case 'rate': rate(el.dataset.r); break;
-      case 'redo-weak': startStudy({ cardIds: session.weak, doShuffle: true }); break;
-      case 'back': go('deck'); break;
+      case 'redo-weak': {
+        const weak = new Set(session.weak);
+        const seen = new Set();
+        const cards = session.queue.filter((c) => { const k = resKey(c); if (!weak.has(k) || seen.has(k)) return false; seen.add(k); return true; });
+        startSession(shuffle(cards), session.returnTo);
+        break;
+      }
+      case 'back': if (ui.view === 'study') leaveStudy(); else go('deck'); break;
+      case 'open-disc': openDisciplina(id, !!el.closest('#sidebar')); break;
+      case 'dash-range': ui.dashRange = Number(el.dataset.range) || 30; render(); break;
+      case 'dash-review': startDashSession((it, t) => isDue(it, t)); break;
+      case 'dash-review-assunto': startDashSession((it, t) => it.assuntoId === id && isDue(it, t)); break;
+      case 'dash-new': startDashSession((it) => !(it.deck.srs && it.deck.srs[it.card.id]), { order: 'pdf' }); break;
+      case 'dash-all': startDashSession(() => true, { order: 'shuffle' }); break;
+      case 'dash-attention': {
+        const disc = locate(ui.discId).disciplina;
+        const st = FlashSRS.computeStats(itemsOf(disc), { rangeDays: 7 });
+        const keys = new Set(st.attention.map((it) => it.deckId + '|' + it.card.id));
+        startDashSession((it) => keys.has(it.deckId + '|' + it.card.id), { order: 'shuffle' });
+        break;
+      }
     }
   });
 
@@ -1208,7 +1651,7 @@
     }
     if (e.key === 'e' || e.key === 'E') { e.preventDefault(); startInlineEdit(session.flipped ? 'back' : 'front'); return; }
     if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); flip(); }
-    else if (e.key === 'Escape') go('deck');
+    else if (e.key === 'Escape') leaveStudy();
     else if (session.flipped) {
       const r = Object.entries(RATINGS).find(([, v]) => v.key === e.key);
       if (r) rate(r[0]);

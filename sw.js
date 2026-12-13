@@ -1,12 +1,14 @@
 /* Service worker: guarda os arquivos do app para funcionar sem internet.
  * Ao alterar qualquer arquivo do app, aumente a versão abaixo. */
-const CACHE = 'flashcards-v8';
+const CACHE = 'flashcards-v10';
 const FILES = [
   './',
   'index.html',
   'styles.css',
   'app.js',
   'parser.js',
+  'srs.js',
+  'charts.js',
   'manifest.webmanifest',
   'lib/pdf.min.js',
   'lib/pdf.worker.min.js',
