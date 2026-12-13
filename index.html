@@ -45,7 +45,24 @@
   <script>
     // Funcionamento offline e instalação (só em http/https; não se aplica ao abrir o arquivo direto)
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+      // Uma versão nova assumiu o controle (veio uma atualização): recarrega uma vez para usá-la
+      const hadController = !!navigator.serviceWorker.controller;
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        // Não interrompe uma sessão de estudo nem uma edição: a versão nova fica para a próxima abertura
+        const busy = document.body.classList.contains('modal-open') || document.getElementById('flash') || document.querySelector('.tree-input');
+        if (!hadController || reloaded || busy) return;
+        reloaded = true;
+        location.reload();
+      });
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+          // App instalado no celular quase nunca é recarregado: procura atualização ao voltar para ele
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') reg.update().catch(() => {});
+          });
+        }).catch(() => {});
+      });
     }
   </script>
 </body>

@@ -1,6 +1,6 @@
 /* Service worker: guarda os arquivos do app para funcionar sem internet.
  * Ao alterar qualquer arquivo do app, aumente a versão abaixo. */
-const CACHE = 'flashcards-v13';
+const CACHE = 'flashcards-v14';
 const FILES = [
   './',
   'index.html',
@@ -56,17 +56,19 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Demais arquivos: responde do cache na hora e atualiza em segundo plano
+  // Demais arquivos: com internet, sempre a versão do servidor (assim uma atualização aparece na hora);
+  // sem internet, a cópia guardada
   e.respondWith(
     caches.open(CACHE).then(async (cache) => {
-      const cached = await cache.match(req, { ignoreSearch: true });
-      const network = fetch(req)
-        .then((res) => {
-          if (cacheable(res)) cache.put(req, res.clone());
-          return res;
-        })
-        .catch(() => cached);
-      return cached || network;
+      try {
+        const res = await fetch(req, { cache: 'no-cache' });
+        if (cacheable(res)) cache.put(req, res.clone());
+        else if (!res.ok) return (await cache.match(req, { ignoreSearch: true })) || res;
+        return res;
+      } catch {
+        const cached = await cache.match(req, { ignoreSearch: true });
+        return cached || Response.error();
+      }
     })
   );
 });
