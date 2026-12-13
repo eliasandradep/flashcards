@@ -106,6 +106,17 @@
   }
   const isDue = (it, t) => { const s = it.deck.srs && it.deck.srs[it.card.id]; return !!s && s.d <= t; };
   const dueCount = (disc) => { const t = today(); return itemsOf(disc).filter((it) => isDue(it, t)).length; };
+  /** Cartões vencidos de um assunto (para o selo no menu). */
+  function dueCountAssunto(assunto) {
+    const t = today();
+    let n = 0;
+    for (const id of assunto.decks) {
+      const d = db.decks[id];
+      if (!d || !d.srs) continue;
+      for (const sec of studySections(d)) for (const c of sec.cards) if (d.srs[c.id] && d.srs[c.id].d <= t) n++;
+    }
+    return n;
+  }
 
   const cardCount = (deckIds) => deckIds.reduce((n, id) => {
     const d = db.decks[id];
@@ -195,7 +206,7 @@
       const renaming = ed && ed.mode === 'rename' && ed.id === node.id;
       const kids = childrenOf(kind, node);
       const count = kind === 'assunto' ? cardCount(node.decks) : null;
-      const due = kind === 'disciplina' ? dueCount(node) : 0;
+      const due = kind === 'disciplina' ? dueCount(node) : kind === 'assunto' ? dueCountAssunto(node) : 0;
       const active = (kind === 'assunto' && ui.assuntoId === node.id && ui.view !== 'dashboard') ||
         (kind === 'disciplina' && ui.discId === node.id && ui.view === 'dashboard');
 
@@ -216,7 +227,7 @@
       if (renaming) html += input(node.nome, kind);
       else {
         const action = { assunto: 'open-assunto', disciplina: 'open-disc', concurso: 'toggle' }[kind];
-        const tip = kind === 'disciplina' ? `Abrir o painel de ${node.nome}` : node.nome;
+        const tip = kind === 'concurso' ? node.nome : `Abrir o painel de ${node.nome}`;
         html += `<button class="name" data-action="${action}" data-id="${node.id}" type="button" title="${esc(tip)}">${esc(node.nome)}</button>`;
         if (count) html += `<span class="badge">${count}</span>`;
         if (due) html += `<span class="badge due" title="${plural(due, 'cartão para revisar hoje', 'cartões para revisar hoje')}">${fmtNum(due)}</span>`;
@@ -599,17 +610,52 @@
   ];
   const statusParts = (counts) => STATUS.map((s) => ({ ...s, value: counts[s.key] || 0 }));
 
-  function renderDashboard() {
+  /**
+   * Cartões do painel aberto: a disciplina inteira (tela do painel) ou só o assunto/PDF
+   * (tela dos flashcards do assunto).
+   */
+  function dashScope() {
+    if (ui.view === 'deck' || (ui.view === 'study' && session && session.returnTo === 'deck')) {
+      const loc = locateDeck(ui.deckId);
+      return {
+        kind: 'assunto', loc,
+        items: itemsOf(loc.disciplina, loc.assunto.id).filter((it) => it.deckId === ui.deckId),
+      };
+    }
     const loc = locate(ui.discId);
-    const disc = loc.disciplina;
-    const items = itemsOf(disc);
+    return { kind: 'disciplina', loc, items: itemsOf(loc.disciplina) };
+  }
 
-    const head = `
+  /**
+   * Painel de informações. Sem argumentos: painel da disciplina.
+   * Com { middle, foot, after }: painel do assunto, com os controles de estudo do PDF no meio.
+   */
+  function renderDashboard(extra) {
+    const scope = dashScope();
+    const { loc, items } = scope;
+    const disc = loc.disciplina;
+    const isAssunto = scope.kind === 'assunto';
+    const where = isAssunto ? 'este assunto' : 'esta disciplina';
+
+    const head = isAssunto ? `
+      <div class="study-top">
+        <button class="btn link" data-action="back-assunto" type="button">← Voltar à disciplina</button>
+      </div>
+      <div class="deck-head dash-head">
+        <div class="eyebrow">${esc(loc.concurso.nome)} · ${esc(disc.nome)}</div>
+        <h1>${esc(loc.assunto.nome)}</h1>
+        ${extra.subtitle ? `<p class="muted">${esc(extra.subtitle)}</p>` : ''}
+      </div>` : `
       <div class="deck-head dash-head">
         <div class="eyebrow">${esc(loc.concurso.nome)}</div>
         <h1>${esc(disc.nome)}</h1>
       </div>`;
 
+    if (isAssunto && !items.length) {
+      app.innerHTML = head + extra.middle + extra.foot;
+      if (extra.after) extra.after();
+      return;
+    }
     if (!items.length) {
       app.innerHTML = `${head}
         <div class="empty-state">
@@ -700,7 +746,7 @@
         </div>
       </section>
 
-      <section class="panel">
+      ${isAssunto ? extra.middle : `<section class="panel">
         <h3>Assuntos</h3>
         <p class="chart-sub">Clique no assunto para abrir os flashcards e estudar</p>
         <div class="legend" id="leg-assuntos"></div>
@@ -731,7 +777,7 @@
             }).join('')}</tbody>
           </table>
         </div>
-      </section>
+      </section>`}
 
       <section class="kpis" aria-label="Indicadores">
         <div class="kpi">
@@ -752,7 +798,7 @@
         <div class="kpi">
           <div class="kpi-label">Sequência de estudo</div>
           <div class="kpi-value">${plural(st.streak, 'dia', 'dias')}</div>
-          <div class="kpi-sub muted">${st.streak ? 'seguidos estudando esta disciplina' : 'estude hoje para começar'}</div>
+          <div class="kpi-sub muted">${st.streak ? 'seguidos estudando ' + where : 'estude hoje para começar'}</div>
         </div>
       </section>
 
@@ -807,7 +853,7 @@
           <ol class="attention">${st.attention.map((it) => `
             <li>
               <div class="att-q">${esc(it.card.front)}</div>
-              <div class="muted small">${esc(it.assuntoNome)} · ${plural(it.state.e, 'erro', 'erros')} em ${plural(it.state.n, 'revisão', 'revisões')} · última: ${esc(RATINGS[it.state.r] ? RATINGS[it.state.r].label : '–')}</div>
+              <div class="muted small">${esc(isAssunto ? it.section.title : it.assuntoNome)} · ${plural(it.state.e, 'erro', 'erros')} em ${plural(it.state.n, 'revisão', 'revisões')} · última: ${esc(RATINGS[it.state.r] ? RATINGS[it.state.r].label : '–')}</div>
             </li>`).join('')}</ol>
           <button class="btn" data-action="dash-attention" type="button">Revisar estes ${plural(st.attention.length, 'cartão', 'cartões')}</button>`
         : '<p class="note" style="margin-top:0">Nenhum cartão marcado como difícil até agora.</p>'}
@@ -822,7 +868,9 @@
           <li><b>Fácil</b>: o intervalo aumenta: 3 → 7 → 15 → 30 → 60 dias.</li>
         </ul>
         <p>O cartão conta como <b>dominado</b> quando o intervalo chega a 15 dias ou mais. Se você errar, ele volta a ser revisado logo.</p>
-      </details>`;
+      </details>
+      ${isAssunto ? extra.foot : ''}`;
+    if (isAssunto && extra.after) extra.after();
 
     // Gráficos
     FlashCharts.segmented(document.getElementById('dash-status'), statusParts(st.counts),
@@ -853,20 +901,22 @@
       const box = app.querySelector(`.row-bar[data-assunto="${CSS.escape(a.id)}"]`);
       if (box) FlashCharts.segmented(box, statusParts(a.counts), { ariaLabel: `Situação de ${a.nome}` });
     }
-    FlashCharts.legend(document.getElementById('leg-assuntos'), STATUS, 'rect');
+    const legA = document.getElementById('leg-assuntos');
+    if (legA) FlashCharts.legend(legA, STATUS, 'rect');
   }
 
   /** Inicia uma sessão de estudo a partir do dashboard. */
   function startDashSession(filter, { order = 'due' } = {}) {
-    const disc = locate(ui.discId).disciplina;
+    const scope = dashScope();
     const t = today();
-    let items = itemsOf(disc).filter((it) => filter(it, t));
+    let items = scope.items.filter((it) => filter(it, t));
     if (!items.length) { alert('Nenhum cartão para estudar agora.'); return; }
     if (order === 'due') {
       // Os mais atrasados primeiro; entre os do mesmo dia, ordem aleatória
       items = shuffle(items).sort((a, b) => a.deck.srs[a.card.id].d.localeCompare(b.deck.srs[b.card.id].d));
     } else if (order === 'shuffle') items = shuffle(items);
-    startSession(items.map((it) => ({ ...it.card, section: it.section, deckId: it.deckId })), 'dashboard');
+    startSession(items.map((it) => ({ ...it.card, section: it.section, deckId: it.deckId })),
+      scope.kind === 'assunto' ? 'deck' : 'dashboard');
   }
 
   /* =================== Assunto =================== */
@@ -1039,27 +1089,20 @@
       </label>`;
     }).join('');
 
-    app.innerHTML = `
-      <div class="study-top">
-        <button class="btn link" data-action="back-assunto" type="button">← Voltar à disciplina</button>
-      </div>
-      <div class="deck-head">
-        <h1>${esc(deck.title)}</h1>
-        ${deck.subtitle ? `<p>${esc(deck.subtitle)}</p>` : ''}
-      </div>
-
+    const middle = `
       <div class="panel">
-        <h3>Seções</h3>
+        <h3>Estudar por seção</h3>
+        <p class="chart-sub">Escolha as seções do PDF e estude na ordem que preferir</p>
         <div class="row" style="margin-bottom:10px">
           <button class="btn link" data-action="sel-all" type="button">Marcar todas</button>
           <button class="btn link" data-action="sel-none" type="button">Desmarcar todas</button>
         </div>
         <div class="sections">${sectionRows}</div>
         <div class="legend">
-          <span><i class="dot" style="background:var(--easy)"></i>Fácil ${totals.facil}</span>
-          <span><i class="dot" style="background:var(--medium)"></i>Médio ${totals.medio}</span>
-          <span><i class="dot" style="background:var(--hard)"></i>Difícil ${totals.dificil}</span>
-          <span><i class="dot" style="background:var(--line)"></i>Não estudado ${totals.novo}</span>
+          <span class="legend-item"><i class="swatch" style="background:var(--easy)"></i>Fácil ${totals.facil}</span>
+          <span class="legend-item"><i class="swatch" style="background:var(--medium)"></i>Médio ${totals.medio}</span>
+          <span class="legend-item"><i class="swatch" style="background:var(--hard)"></i>Difícil ${totals.dificil}</span>
+          <span class="legend-item"><i class="swatch" style="background:var(--line)"></i>Não estudado ${totals.novo}</span>
         </div>
         <div class="options">
           <label><input type="checkbox" id="opt-shuffle" checked> Embaralhar</label>
@@ -1069,8 +1112,9 @@
           <button class="btn primary" data-action="study" type="button">Estudar cartões</button>
           <button class="btn" data-action="table" type="button">Ver e editar cartões</button>
         </div>
-      </div>
+      </div>`;
 
+    const foot = `
       ${plan ? `
       <div class="panel">
         <h3>${esc(plan.title)}</h3>
@@ -1087,9 +1131,14 @@
       <div class="deck-foot">
         <span class="muted small">Arquivo: ${esc(deck.fileName)} · importado em ${fmtDate(FlashSRS.dateOf(Date.parse(deck.importedAt)))}</span>
         <button class="btn link danger" data-action="delete-deck" data-id="${esc(deck.id)}" type="button">Excluir estes flashcards</button>
-      </div>
-    `;
+      </div>`;
 
+    // Mesmo painel de informações da disciplina, só com os cartões deste assunto
+    renderDashboard({ subtitle: deck.title, middle, foot, after: bindSections });
+  }
+
+  function bindSections() {
+    const deck = db.decks[ui.deckId];
     app.querySelectorAll('[data-sec]').forEach((cb) => cb.addEventListener('change', () => {
       deck.selected = [...app.querySelectorAll('[data-sec]:checked')].map((x) => +x.dataset.sec);
       persist();
@@ -1624,8 +1673,7 @@
       case 'dash-new': startDashSession((it) => !(it.deck.srs && it.deck.srs[it.card.id]), { order: 'pdf' }); break;
       case 'dash-all': startDashSession(() => true, { order: 'shuffle' }); break;
       case 'dash-attention': {
-        const disc = locate(ui.discId).disciplina;
-        const st = FlashSRS.computeStats(itemsOf(disc), { rangeDays: 7 });
+        const st = FlashSRS.computeStats(dashScope().items, { rangeDays: 7 });
         const keys = new Set(st.attention.map((it) => it.deckId + '|' + it.card.id));
         startDashSession((it) => keys.has(it.deckId + '|' + it.card.id), { order: 'shuffle' });
         break;
