@@ -210,20 +210,20 @@
       const active = (kind === 'assunto' && ui.assuntoId === node.id && ui.view !== 'dashboard') ||
         (kind === 'disciplina' && ui.discId === node.id && ui.view === 'dashboard');
 
-      // Disciplinas podem ser arrastadas para mudar a ordem (quando há mais de uma no concurso)
-      const parent = kind === 'disciplina' ? locate(node.id).concurso : null;
-      const sortable = parent && parent.disciplinas.length > 1 && !renaming;
+      // Disciplinas (no concurso) e assuntos (na disciplina) podem ser arrastados para mudar a ordem
+      const siblings = kind === 'concurso' ? null : siblingsOf(node.id);
+      const sortable = siblings && siblings.length > 1 && !renaming;
 
       let html = `<div class="node lvl${level} ${isOpen ? 'open' : ''} ${active ? 'active' : ''}">`;
       if (sortable) {
-        const pos = parent.disciplinas.indexOf(node) + 1;
+        const pos = siblings.indexOf(node) + 1;
         html += `<button class="drag-handle" data-drag="${node.id}" type="button"
           title="Arraste para mudar a ordem (ou use as setas ↑ ↓)"
-          aria-label="Mudar a ordem de ${esc(node.nome)}, posição ${pos} de ${parent.disciplinas.length}. Use as setas para cima e para baixo.">⠿</button>`;
+          aria-label="Mudar a ordem de ${esc(node.nome)}, posição ${pos} de ${siblings.length}. Use as setas para cima e para baixo.">⠿</button>`;
       }
-      html += kids
-        ? `<button class="toggle" data-action="toggle" data-id="${node.id}" type="button" aria-label="Expandir">▶</button>`
-        : '<span class="toggle"></span>';
+      // O assunto não tem filhos: a alça ocupa o lugar da seta de expandir
+      if (kids) html += `<button class="toggle" data-action="toggle" data-id="${node.id}" type="button" aria-label="Expandir">▶</button>`;
+      else if (!sortable) html += '<span class="toggle"></span>';
       if (renaming) html += input(node.nome, kind);
       else {
         const action = { assunto: 'open-assunto', disciplina: 'open-disc', concurso: 'toggle' }[kind];
@@ -250,7 +250,7 @@
         html += '</div>';
       }
       // A disciplina é arrastada junto com os seus assuntos
-      return kind === 'disciplina' ? `<div class="drag-item" data-id="${node.id}">${html}</div>` : html;
+      return kind === 'concurso' ? html : `<div class="drag-item" data-id="${node.id}">${html}</div>`;
     };
 
     const creatingConcurso = ed && ed.mode === 'new' && ed.kind === 'concurso';
@@ -292,11 +292,20 @@
     }
   }
 
-  /* ----- Ordem das disciplinas (arrastar ou teclado) ----- */
-  function moveDisciplina(id, newIndex) {
+  /* ----- Ordem das disciplinas e dos assuntos (arrastar ou teclado) ----- */
+  /** Lista onde o item está: disciplinas do concurso ou assuntos da disciplina. */
+  function siblingsOf(id) {
     const loc = locate(id);
-    if (!loc || loc.kind !== 'disciplina') return;
-    const list = loc.concurso.disciplinas;
+    if (!loc) return null;
+    if (loc.kind === 'disciplina') return loc.concurso.disciplinas;
+    if (loc.kind === 'assunto') return loc.disciplina.assuntos;
+    return null;
+  }
+
+  function moveNode(id, newIndex) {
+    const loc = locate(id);
+    const list = siblingsOf(id);
+    if (!list) return;
     const from = list.indexOf(loc.node);
     const to = Math.max(0, Math.min(list.length - 1, newIndex));
     if (from !== to) {
@@ -304,7 +313,11 @@
       persist();
     }
     renderSidebar();
-    if (ui.view === 'home') renderHome(); // a tela inicial segue a mesma ordem
+    // As telas que listam esses itens seguem a mesma ordem
+    if (from !== to) {
+      if (ui.view === 'home') renderHome();
+      else if (ui.view === 'dashboard' && loc.kind === 'assunto' && ui.discId === loc.disciplina.id) renderDashboard();
+    }
     const item = sidebar.querySelector(`.drag-item[data-id="${CSS.escape(id)}"]`);
     if (item && from !== to) {
       item.classList.add('just-moved');
@@ -324,11 +337,11 @@
     const handle = e.target.closest('.drag-handle');
     if (!handle) return;
     const loc = locate(handle.dataset.drag);
-    const index = loc.concurso.disciplinas.indexOf(loc.node);
+    const index = siblingsOf(loc.node.id).indexOf(loc.node);
     const target = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: Infinity }[e.key];
     if (target === undefined) return;
     e.preventDefault();
-    const item = moveDisciplina(loc.node.id, target);
+    const item = moveNode(loc.node.id, target);
     const again = item && item.querySelector('.drag-handle');
     if (again) again.focus();
   });
@@ -361,7 +374,7 @@
 
     const place = () => {
       item.style.top = rect.top + (lastY - startY) + 'px';
-      // A posição nova é antes da primeira disciplina cujo meio está abaixo do dedo/cursor
+      // A posição nova é antes do primeiro item da mesma lista cujo meio está abaixo do dedo/cursor
       const others = [...list.querySelectorAll(':scope > .drag-item')].filter((x) => x !== item);
       const before = others.find((x) => {
         const r = x.getBoundingClientRect();
@@ -407,7 +420,7 @@
       item.removeAttribute('style');
       item.classList.remove('dragging');
       if (cancelled) renderSidebar();
-      else moveDisciplina(item.dataset.id, newIndex);
+      else moveNode(item.dataset.id, newIndex);
     };
 
     handle.addEventListener('pointermove', onMove);

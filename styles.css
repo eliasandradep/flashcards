@@ -132,7 +132,7 @@ main > * { max-width: 960px; margin-left: auto; margin-right: auto; }
 .node .tools button.del:hover { color: var(--hard); }
 .children { margin-left: 14px; border-left: 1px solid var(--line); padding-left: 4px; }
 
-/* Arrastar disciplinas para mudar a ordem */
+/* Arrastar disciplinas e assuntos para mudar a ordem */
 .drag-handle {
   width: 20px; height: 28px; flex-shrink: 0; margin-right: -4px; padding: 0;
   border: 0; border-radius: 6px; background: none; color: #a8b6c6;
