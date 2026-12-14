@@ -17,10 +17,12 @@
     localStorage.setItem(STORE_KEY, localStorage.getItem(LEGACY_KEY));
     localStorage.removeItem(LEGACY_KEY);
   }
+  // Os quatro botões do Anki, com as mesmas teclas (1 a 4) e as cores do app
   const RATINGS = {
-    facil: { label: 'Fácil', hint: 'respondeu sem hesitar', cls: 'easy', key: '1' },
-    medio: { label: 'Médio', hint: 'acertou com dúvidas', cls: 'medium', key: '2' },
-    dificil: { label: 'Difícil', hint: 'errou ou não respondeu', cls: 'hard', key: '3' },
+    again: { label: 'De novo', cls: 'again', key: '1', color: '#b83232' },
+    hard: { label: 'Difícil', cls: 'hard', key: '2', color: '#d99a22' },
+    good: { label: 'Bom', cls: 'good', key: '3', color: '#2a7a52' },
+    easy: { label: 'Fácil', cls: 'easy', key: '4', color: '#1b64be' },
   };
   const LEVELS = {
     concurso: { label: 'concurso', child: 'disciplina', placeholder: 'Ex.: TJ-SP Escrevente' },
@@ -129,7 +131,7 @@
     }
     return items;
   }
-  const isDue = (it, t) => { const s = it.deck.srs && it.deck.srs[it.card.id]; return !!s && s.d <= t; };
+  const isDue = (it, t) => FlashSRS.isDueToday(it.deck.srs && it.deck.srs[it.card.id], t);
   const dueCount = (disc) => { const t = today(); return itemsOf(disc).filter((it) => isDue(it, t)).length; };
   /** Cartões vencidos de um assunto (para o selo no menu). */
   function dueCountAssunto(assunto) {
@@ -138,7 +140,7 @@
     for (const id of assunto.decks) {
       const d = db.decks[id];
       if (!d || !d.srs) continue;
-      for (const sec of studySections(d)) for (const c of sec.cards) if (d.srs[c.id] && d.srs[c.id].d <= t) n++;
+      for (const sec of studySections(d)) for (const c of sec.cards) if (FlashSRS.isDueToday(d.srs[c.id], t)) n++;
     }
     return n;
   }
@@ -174,8 +176,8 @@
   const planSection = (deck) => deck.sections.find((s) => PLAN_RE.test(s.title));
 
   function sectionStats(deck, section) {
-    const st = { facil: 0, medio: 0, dificil: 0, novo: 0 };
-    for (const c of section.cards) st[deck.ratings[c.id]?.r || 'novo']++;
+    const st = { again: 0, hard: 0, good: 0, easy: 0, novo: 0 };
+    for (const c of section.cards) st[FlashSRS.normRating(deck.ratings[c.id]?.r) || 'novo']++;
     return st;
   }
 
@@ -646,11 +648,20 @@
     { key: 'revisar', name: 'Para revisar', color: '#f47230', ink: '#fff' },
     { key: 'novo', name: 'Não estudados', color: '#c9d3de', ink: '#0b0b0b' },
   ];
-  const RATING_SERIES = [
-    { key: 'facil', name: 'Fácil', color: '#2a7a52' },
-    { key: 'medio', name: 'Médio', color: '#d99a22' },
-    { key: 'dificil', name: 'Difícil', color: '#b83232' },
-  ];
+  const RATING_SERIES = Object.entries(RATINGS).map(([key, r]) => ({ key, name: r.label, color: r.color }));
+  const dayTotal = (d) => d.again + d.hard + d.good + d.easy;
+
+  /** Cartões novos que ainda cabem no limite de hoje (20 por assunto, como no Anki). */
+  function newAvailable(items) {
+    const byDeck = new Map();
+    for (const it of items) {
+      if (it.deck.srs && it.deck.srs[it.card.id]) continue;
+      byDeck.set(it.deckId, (byDeck.get(it.deckId) || 0) + 1);
+    }
+    let n = 0;
+    for (const [deckId, count] of byDeck) n += Math.min(count, FlashSRS.newLeftToday(db.decks[deckId]));
+    return n;
+  }
   const statusParts = (counts) => STATUS.map((s) => ({ ...s, value: counts[s.key] || 0 }));
 
   /**
@@ -715,6 +726,7 @@
     const st = FlashSRS.computeStats(items, { rangeDays: ui.dashRange });
     const due = st.counts.revisar;
     const novos = st.counts.novo;
+    const novosHoje = newAvailable(items);
     const pctMastered = Math.round((st.counts.dominado / st.total) * 100);
 
     // Situação do dia: está na hora de revisar?
@@ -784,8 +796,10 @@
         </div>
         <div class="hero-actions">
           ${due ? `<button class="btn primary big" data-action="dash-review" type="button">Revisar agora (${fmtNum(due)})</button>` : ''}
-          ${novos ? `<button class="btn ${due ? '' : 'primary'} big" data-action="dash-new" type="button">Estudar novos (${fmtNum(novos)})</button>` : ''}
+          ${novosHoje ? `<button class="btn ${due ? '' : 'primary'} big" data-action="dash-new" type="button">Estudar novos (${fmtNum(novosHoje)})</button>` : ''}
+          ${novos && !novosHoje ? `<button class="btn big" data-action="dash-new-extra" type="button" title="O limite de cartões novos de hoje já foi atingido">Estudar mais novos (${fmtNum(novos)})</button>` : ''}
           ${!due && !novos ? `<button class="btn big" data-action="dash-all" type="button">Revisar tudo (${fmtNum(st.total)})</button>` : ''}
+          ${novos > novosHoje ? `<div class="muted small hero-note">${novosHoje ? `Hoje: até ${FlashSRS.CONF.newPerDay} cartões novos por assunto, como no Anki.` : `Limite de ${FlashSRS.CONF.newPerDay} cartões novos por assunto atingido hoje.`}</div>` : ''}
         </div>
       </section>
 
@@ -826,7 +840,7 @@
         <div class="kpi">
           <div class="kpi-label">Revisados hoje</div>
           <div class="kpi-value">${fmtNum(st.reviewedToday)}</div>
-          <div class="kpi-sub muted">${st.reviewsToday ? plural(st.reviewsToday, 'avaliação', 'avaliações') + ' no total' : 'nenhuma revisão ainda hoje'}</div>
+          <div class="kpi-sub muted">${st.reviewsToday ? plural(st.reviewsToday, 'resposta', 'respostas') + ' no total' : 'nenhuma revisão ainda hoje'}</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Acerto em 7 dias</div>
@@ -849,7 +863,7 @@
         <h3>Situação dos cartões</h3>
         <div id="dash-status"></div>
         <div class="legend" id="dash-status-legend"></div>
-        <p class="note">Dominado: o próximo intervalo de revisão é de 15 dias ou mais. Aprendendo: já estudado, com revisão agendada.</p>
+        <p class="note">Dominado: cartão “maduro” do Anki, com intervalo de 21 dias ou mais. Aprendendo: em aprendizado ou com intervalo menor.</p>
         ${tableView('Situação dos cartões', ['Situação', 'Cartões', '%'],
           STATUS.map((s) => `<tr><td>${s.name}</td><td class="tnum">${fmtNum(st.counts[s.key])}</td><td class="tnum">${Math.round((st.counts[s.key] / st.total) * 100)}%</td></tr>`).join(''))}
       </section>
@@ -862,13 +876,13 @@
       <div class="dash-grid">
         <section class="panel">
           <h3>Revisões por dia</h3>
-          <p class="chart-sub">Cartões avaliados em cada dia, por avaliação · ${rangeLabel}</p>
+          <p class="chart-sub">Respostas em cada dia, por botão · ${rangeLabel}</p>
           <div class="legend" id="leg-daily"></div>
           <div class="chart" id="chart-daily"></div>
-          ${tableView('Revisões por dia', ['Dia', 'Fácil', 'Médio', 'Difícil', 'Total'],
-            st.daily.filter((d) => d.facil + d.medio + d.dificil).reverse().map((d) =>
-              `<tr><td>${fmtWeekday(d.day)}</td><td class="tnum">${d.facil}</td><td class="tnum">${d.medio}</td><td class="tnum">${d.dificil}</td><td class="tnum">${d.facil + d.medio + d.dificil}</td></tr>`).join('') ||
-              '<tr><td colspan="5">Nenhuma revisão no período.</td></tr>')}
+          ${tableView('Revisões por dia', ['Dia', ...RATING_SERIES.map((r) => r.name), 'Total'],
+            st.daily.filter(dayTotal).reverse().map((d) =>
+              `<tr><td>${fmtWeekday(d.day)}</td>${RATING_SERIES.map((r) => `<td class="tnum">${d[r.key]}</td>`).join('')}<td class="tnum">${dayTotal(d)}</td></tr>`).join('') ||
+              '<tr><td colspan="6">Nenhuma revisão no período.</td></tr>')}
         </section>
 
         <section class="panel">
@@ -892,25 +906,25 @@
       <section class="panel">
         <h3>Pontos de atenção</h3>
         ${st.attention.length ? `
-          <p class="chart-sub">Os cartões em que você mais marcou “Difícil”</p>
+          <p class="chart-sub">Os cartões em que você mais errou (“De novo” num cartão já em revisão)</p>
           <ol class="attention">${st.attention.map((it) => `
             <li>
               <div class="att-q">${esc(it.card.front)}</div>
-              <div class="muted small">${esc(isAssunto ? it.section.title : it.assuntoNome)} · ${plural(it.state.e, 'erro', 'erros')} em ${plural(it.state.n, 'revisão', 'revisões')} · última: ${esc(RATINGS[it.state.r] ? RATINGS[it.state.r].label : '–')}</div>
+              <div class="muted small">${esc(isAssunto ? it.section.title : it.assuntoNome)} · ${plural(it.state.e, 'erro', 'erros')} em ${plural(it.state.n, 'resposta', 'respostas')} · última: ${esc(RATINGS[FlashSRS.normRating(it.state.r)] ? RATINGS[FlashSRS.normRating(it.state.r)].label : '–')}${FlashSRS.isLeech(it.state) ? ' · <span class="tag-edited tag-leech" title="No Anki, cartão com 8 erros ou mais é marcado como sanguessuga">sanguessuga</span>' : ''}</div>
             </li>`).join('')}</ol>
           <button class="btn" data-action="dash-attention" type="button">Revisar estes ${plural(st.attention.length, 'cartão', 'cartões')}</button>`
-        : '<p class="note" style="margin-top:0">Nenhum cartão marcado como difícil até agora.</p>'}
+        : '<p class="note" style="margin-top:0">Nenhum erro em cartões já em revisão até agora.</p>'}
       </section>
 
       <details class="panel how">
         <summary>Como funciona a revisão</summary>
-        <p>Cada avaliação define quando o cartão volta, seguindo os intervalos de revisão espaçada (1, 3, 7, 15, 30 e 60 dias):</p>
+        <p>As revisões seguem as mesmas regras do Anki (algoritmo SM-2, com as opções padrão). Cada botão mostra quando o cartão volta.</p>
         <ul>
-          <li><b>Difícil</b>: o cartão volta amanhã.</li>
-          <li><b>Médio</b>: volta em até 3 dias (se for a primeira vez, amanhã).</li>
-          <li><b>Fácil</b>: o intervalo aumenta: 3 → 7 → 15 → 30 → 60 dias.</li>
+          <li><b>Cartão novo</b>: passa por duas etapas de aprendizado na mesma sessão (1 min e 10 min). <b>Bom</b> avança uma etapa; depois da última, o cartão volta em 1 dia. <b>Fácil</b> pula o aprendizado e volta em 4 dias. <b>De novo</b> recomeça as etapas.</li>
+          <li><b>Cartão em revisão</b>: <b>Bom</b> multiplica o intervalo pela facilidade do cartão (começa em 250%); <b>Difícil</b> aumenta só 20% e reduz a facilidade; <b>Fácil</b> dá um bônus de 30% e aumenta a facilidade.</li>
+          <li><b>De novo</b> num cartão em revisão conta como erro: a facilidade cai 20% e o cartão volta em 10 min; depois recomeça com 1 dia.</li>
         </ul>
-        <p>O cartão conta como <b>dominado</b> quando o intervalo chega a 15 dias ou mais. Se você errar, ele volta a ser revisado logo.</p>
+        <p>Até ${FlashSRS.CONF.newPerDay} cartões novos por dia em cada assunto. O cartão conta como <b>dominado</b> (“maduro”, no Anki) quando o intervalo chega a 21 dias. Com 8 erros, vira <b>sanguessuga</b> e aparece nos pontos de atenção.</p>
       </details>
       ${isAssunto ? extra.foot : ''}`;
     if (isAssunto && extra.after) extra.after();
@@ -922,10 +936,7 @@
     FlashCharts.columns(document.getElementById('chart-daily'), dailyData, RATING_SERIES, {
       ariaLabel: `Revisões por dia nos últimos ${ui.dashRange} dias`,
       emptyText: 'Nenhuma revisão neste período',
-      labelIndexes: [dailyData.reduce((b, d, i, arr) => {
-        const tot = (x) => x.values.facil + x.values.medio + x.values.dificil;
-        return tot(d) > tot(arr[b]) ? i : b;
-      }, 0)],
+      labelIndexes: [dailyData.reduce((b, d, i, arr) => (dayTotal(d.values) > dayTotal(arr[b].values) ? i : b), 0)],
     });
     FlashCharts.legend(document.getElementById('leg-evo'), EVO_SERIES, 'line');
     FlashCharts.lines(document.getElementById('chart-evo'), evoData, EVO_SERIES, {
@@ -949,10 +960,21 @@
   }
 
   /** Inicia uma sessão de estudo a partir do dashboard. */
-  function startDashSession(filter, { order = 'due' } = {}) {
+  function startDashSession(filter, { order = 'due', newLimit = false } = {}) {
     const scope = dashScope();
     const t = today();
     let items = scope.items.filter((it) => filter(it, t));
+    if (newLimit) {
+      // Limite diário de cartões novos de cada assunto (como no Anki)
+      const left = new Map();
+      items = items.filter((it) => {
+        if (!left.has(it.deckId)) left.set(it.deckId, FlashSRS.newLeftToday(it.deck));
+        const n = left.get(it.deckId);
+        if (n <= 0) return false;
+        left.set(it.deckId, n - 1);
+        return true;
+      });
+    }
     if (!items.length) { alert('Nenhum cartão para estudar agora.'); return; }
     if (order === 'due') {
       // Os mais atrasados primeiro; entre os do mesmo dia, ordem aleatória
@@ -1149,7 +1171,7 @@
     const sections = studySections(deck);
     const selected = new Set(deck.selected || sections.map((_, i) => i));
     const plan = planSteps(deck);
-    const totals = { facil: 0, medio: 0, dificil: 0, novo: 0 };
+    const totals = { again: 0, hard: 0, good: 0, easy: 0, novo: 0 };
     const manualCount = sections.reduce((n, s) => n + s.cards.filter((c) => c.manual).length, 0);
 
     const sectionRows = sections.map((s, i) => {
@@ -1160,11 +1182,8 @@
         <input type="checkbox" data-sec="${i}" ${selected.has(i) ? 'checked' : ''}>
         <div>
           <div>${esc(s.title)}</div>
-          <div class="bar">
-            <span class="e" style="width:${(st.facil / n) * 100}%"></span>
-            <span class="m" style="width:${(st.medio / n) * 100}%"></span>
-            <span class="h" style="width:${(st.dificil / n) * 100}%"></span>
-          </div>
+          <div class="bar">${Object.keys(RATINGS).map((k) =>
+            `<span style="width:${(st[k] / n) * 100}%;background:${RATINGS[k].color}"></span>`).join('')}</div>
         </div>
         <span class="count">${plural(n, 'cartão', 'cartões')}</span>
       </label>`;
@@ -1180,14 +1199,12 @@
         </div>
         <div class="sections">${sectionRows}</div>
         <div class="legend">
-          <span class="legend-item"><i class="swatch" style="background:var(--easy)"></i>Fácil ${totals.facil}</span>
-          <span class="legend-item"><i class="swatch" style="background:var(--medium)"></i>Médio ${totals.medio}</span>
-          <span class="legend-item"><i class="swatch" style="background:var(--hard)"></i>Difícil ${totals.dificil}</span>
+          ${Object.entries(RATINGS).map(([k, r]) => `<span class="legend-item"><i class="swatch" style="background:${r.color}"></i>${r.label} ${totals[k]}</span>`).join('')}
           <span class="legend-item"><i class="swatch" style="background:var(--line)"></i>Não estudado ${totals.novo}</span>
         </div>
         <div class="options">
           <label><input type="checkbox" id="opt-shuffle" checked> Embaralhar</label>
-          <label><input type="checkbox" id="opt-weak" ${totals.medio + totals.dificil ? '' : 'disabled'}> Só médios e difíceis</label>
+          <label><input type="checkbox" id="opt-weak" ${totals.again + totals.hard ? '' : 'disabled'}> Só os que marquei “De novo” ou “Difícil”</label>
         </div>
         <div class="row">
           <button class="btn primary" data-action="study" type="button">Estudar cartões</button>
@@ -1262,16 +1279,43 @@
       s.cards.forEach((c) => cards.push({ ...c, section: s }));
     });
     if (cardIds) cards = cards.filter((c) => cardIds.includes(c.id));
-    else if (weakOnly) cards = cards.filter((c) => ['medio', 'dificil'].includes(deck.ratings[c.id]?.r));
+    else if (weakOnly) cards = cards.filter((c) => ['again', 'hard'].includes(FlashSRS.normRating(deck.ratings[c.id]?.r)));
     if (!cards.length) { alert('Nenhum cartão para estudar com esses filtros.'); return; }
     if (doShuffle) cards = shuffle(cards);
     startSession(cards.map((c) => ({ ...c, deckId: ui.deckId })), 'deck');
   }
 
-  /** Sessão com cartões de um ou vários PDFs; cada cartão leva o deckId de origem. */
+  /**
+   * Sessão com cartões de um ou vários assuntos; cada cartão leva o deckId de origem.
+   * Como no Anki, o cartão em aprendizado volta na mesma sessão quando chega a hora da etapa
+   * (1 min, 10 min…). Sem outros cartões para mostrar, ele é antecipado em até 20 min.
+   */
   function startSession(cards, returnTo) {
-    session = { queue: cards, pos: 0, flipped: false, results: {}, requeued: new Set(), total: cards.length, returnTo };
+    const now = Date.now();
+    const queue = [];
+    const learning = [];
+    for (const c of cards) {
+      const st = db.decks[c.deckId] && db.decks[c.deckId].srs[c.id];
+      // Cartão em aprendizado que ainda não chegou a hora: espera a vez dele
+      if (FlashSRS.inLearning(st) && st.due > now) learning.push({ card: c, due: st.due });
+      else queue.push(c);
+    }
+    session = { queue, pos: 0, learning, current: null, flipped: false, results: {}, answers: 0, total: cards.length, returnTo };
+    nextCard();
     go('study');
+  }
+
+  /** Escolhe o próximo cartão: aprendizado que venceu → fila → aprendizado antecipado (até 20 min). */
+  function nextCard() {
+    const now = Date.now();
+    const ahead = FlashSRS.CONF.learnAheadMin * 60000;
+    session.learning.sort((a, b) => a.due - b.due);
+    const first = session.learning[0];
+    if (first && first.due <= now) session.current = session.learning.shift().card;
+    else if (session.pos < session.queue.length) session.current = session.queue[session.pos++];
+    else if (first && first.due <= now + ahead) session.current = session.learning.shift().card;
+    else session.current = null;
+    session.flipped = false;
   }
 
   /** Sai da sessão de volta de onde ela começou (painel da disciplina ou PDF). */
@@ -1285,16 +1329,17 @@
 
   function renderCard() {
     if (!session) return leaveStudy();
-    const card = session.queue[session.pos];
+    const card = session.current;
     if (!card) return renderSummary();
     const done = Object.keys(session.results).length;
+    const inLearn = session.learning.length + (FlashSRS.inLearning(db.decks[card.deckId] && db.decks[card.deckId].srs[card.id]) ? 1 : 0);
     const [hFront, hBack] = card.section.headers;
     app.innerHTML = `<div class="study">
       <div class="study-top">
         <button class="btn link" data-action="back" type="button">← Voltar</button>
         <span class="row" style="gap:4px">
           <button class="btn link" data-action="edit-current" type="button" title="Editar frente e verso deste cartão numa janela">✎ Editar os dois lados</button>
-          <span>${done} de ${session.total}</span>
+          <span>${done} de ${session.total}${inLearn ? ` · <span class="learn-count" title="Cartões em aprendizado nesta sessão: voltam depois de 1 ou 10 min">${inLearn} em aprendizado</span>` : ''}</span>
         </span>
       </div>
       <div class="progress"><span style="width:${(done / session.total) * 100}%"></span></div>
@@ -1320,7 +1365,7 @@
         </div>
       </div>
       <div class="actions" id="actions"></div>
-      <div class="keys"><kbd>Espaço</kbd> virar · <kbd>1</kbd> fácil · <kbd>2</kbd> médio · <kbd>3</kbd> difícil · <kbd>E</kbd> editar · <kbd>Esc</kbd> sair</div>
+      <div class="keys"><kbd>Espaço</kbd> virar e depois “Bom” · <kbd>1</kbd> de novo · <kbd>2</kbd> difícil · <kbd>3</kbd> bom · <kbd>4</kbd> fácil · <kbd>E</kbd> editar · <kbd>Esc</kbd> sair</div>
     </div>`;
     renderActions();
   }
@@ -1329,10 +1374,17 @@
     // Tira o foco dos botões para que Espaço/Enter não acionem um botão e o atalho ao mesmo tempo
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
     const box = document.getElementById('actions');
-    box.innerHTML = session.flipped
-      ? Object.entries(RATINGS).map(([k, r]) =>
-          `<button class="rate ${r.cls}" data-action="rate" data-r="${k}" type="button">${r.label}<small>${r.hint}</small></button>`).join('')
-      : '<button class="btn primary" data-action="flip" type="button">Mostrar resposta</button>';
+    if (!session.flipped) {
+      box.innerHTML = '<button class="btn primary" data-action="flip" type="button">Mostrar resposta</button>';
+      return;
+    }
+    // Como no Anki, cada botão mostra quando o cartão volta
+    const card = session.current;
+    const deck = db.decks[card.deckId];
+    const next = FlashSRS.preview(deck && deck.srs[card.id]);
+    box.innerHTML = Object.entries(RATINGS).map(([k, r]) =>
+      `<button class="rate ${r.cls}" data-action="rate" data-r="${k}" type="button" aria-label="${r.label}: volta em ${next[k]}">
+        <small class="ivl">${next[k]}</small>${r.label}</button>`).join('');
   }
 
   function flip() {
@@ -1344,45 +1396,42 @@
 
   function rate(r) {
     if (session.editing) return;
-    const card = session.queue[session.pos];
+    const card = session.current;
+    if (!card || !RATINGS[r]) return;
     const deck = db.decks[card.deckId];
     const key = resKey(card);
-    const first = !(key in session.results);
+    // Como no Anki, toda resposta conta para a agenda (inclusive as etapas de aprendizado)
     if (deck) {
-      // Só a primeira avaliação da sessão conta para a agenda; a repetição do difícil é treino
-      if (first) FlashSRS.recordReview(deck, card.id, r);
-      else deck.ratings[card.id] = { r, t: Date.now() };
+      const st = FlashSRS.recordReview(deck, card.id, r);
       if (!deck.studyDays.includes(today())) deck.studyDays.push(today());
       persist();
+      if (FlashSRS.inLearning(st)) session.learning.push({ card, due: st.due });
     }
-    if (first) session.results[key] = r;
-    // Cartão difícil volta mais adiante na mesma sessão (uma vez)
-    if (r === 'dificil' && !session.requeued.has(key)) {
-      session.requeued.add(key);
-      session.queue.splice(Math.min(session.pos + 4, session.queue.length), 0, card);
-    }
-    session.pos++;
-    session.flipped = false;
+    if (!(key in session.results)) session.results[key] = r; // resumo: primeira resposta de cada cartão
+    session.answers++;
+    nextCard();
     renderCard();
   }
 
   function renderSummary() {
     const res = Object.values(session.results);
     const count = (k) => res.filter((x) => x === k).length;
-    session.weak = Object.entries(session.results).filter(([, r]) => r !== 'facil').map(([k]) => k);
     session.finished = true;
     const backLabel = session.returnTo === 'dashboard' ? 'Voltar ao painel' : 'Voltar aos flashcards';
+    // Cartões em aprendizado que voltam daqui a mais de 20 min
+    const waiting = session.learning.slice().sort((a, b) => a.due - b.due);
+    const at = waiting.length && new Date(waiting[0].due).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     app.innerHTML = `
       <div class="summary">
-        <h1>Sessão concluída</h1>
+        <h1>${session.answers ? 'Sessão concluída' : 'Nada para estudar agora'}</h1>
+        ${session.answers ? `<p class="muted">${plural(Object.keys(session.results).length, 'cartão estudado', 'cartões estudados')} · ${plural(session.answers, 'resposta', 'respostas')}</p>` : ''}
         <div class="stats">
-          <div class="stat"><b>${count('facil')}</b><span class="stat-key"><i class="swatch" style="background:var(--easy)"></i>Fácil</span></div>
-          <div class="stat"><b>${count('medio')}</b><span class="stat-key"><i class="swatch" style="background:var(--medium)"></i>Médio</span></div>
-          <div class="stat"><b>${count('dificil')}</b><span class="stat-key"><i class="swatch" style="background:var(--hard)"></i>Difícil</span></div>
+          ${Object.entries(RATINGS).map(([k, r]) => `<div class="stat"><b>${count(k)}</b><span class="stat-key"><i class="swatch" style="background:${r.color}"></i>${r.label}</span></div>`).join('')}
         </div>
+        <p class="muted small">Primeira resposta de cada cartão nesta sessão.</p>
+        ${waiting.length ? `<p class="note">${plural(waiting.length, 'cartão continua', 'cartões continuam')} em aprendizado e ${waiting.length === 1 ? 'volta' : 'voltam'} a partir das ${at}. ${waiting.length === 1 ? 'Ele aparece' : 'Eles aparecem'} em “Para revisar”.</p>` : ''}
         <div class="row" style="justify-content:center">
-          ${session.weak.length ? `<button class="btn primary" data-action="redo-weak" type="button">Revisar médios e difíceis (${session.weak.length})</button>` : ''}
-          <button class="btn" data-action="back" type="button">${backLabel}</button>
+          <button class="btn primary" data-action="back" type="button">${backLabel}</button>
         </div>
       </div>`;
   }
@@ -1554,12 +1603,13 @@
 
   /** A fila da sessão guarda cópias dos cartões: atualiza todas as cópias deste. */
   function syncSessionCard(card) {
-    const deckId = session.queue[session.pos] && session.queue[session.pos].deckId;
-    session.queue.forEach((q) => { if (q.id === card.id && q.deckId === deckId) { q.front = card.front; q.back = card.back; } });
+    const deckId = session.current && session.current.deckId;
+    const copies = [session.current, ...session.queue, ...session.learning.map((l) => l.card)];
+    copies.forEach((q) => { if (q && q.id === card.id && q.deckId === deckId) { q.front = card.front; q.back = card.back; } });
   }
 
   function editCurrentCard() {
-    const current = session && session.queue[session.pos];
+    const current = session && session.current;
     if (!current) return;
     session.editing = null;
     openCardEditor(current.deckId, current.id, (card) => {
@@ -1570,7 +1620,7 @@
 
   /* ----- Edição no próprio cartão (frente ou verso, no lugar do texto) ----- */
   function startInlineEdit(side) {
-    const current = session && session.queue[session.pos];
+    const current = session && session.current;
     const face = app.querySelector(`.face.${side}`);
     if (!current || !face || session.editing) return;
     // Só edita o lado que está à vista
@@ -1607,7 +1657,7 @@
   function saveInlineEdit() {
     const side = session && session.editing;
     if (!side) return;
-    const current = session.queue[session.pos];
+    const current = session.current;
     const found = db.decks[current.deckId] && findCard(db.decks[current.deckId], current.id);
     const ta = app.querySelector('.inline-edit');
     const problem = found && applyCardEdit(found.card, { [side]: ta.value });
@@ -2104,19 +2154,13 @@
       case 'inline-cancel': cancelInlineEdit(); break;
       case 'flip': flip(); break;
       case 'rate': rate(el.dataset.r); break;
-      case 'redo-weak': {
-        const weak = new Set(session.weak);
-        const seen = new Set();
-        const cards = session.queue.filter((c) => { const k = resKey(c); if (!weak.has(k) || seen.has(k)) return false; seen.add(k); return true; });
-        startSession(shuffle(cards), session.returnTo);
-        break;
-      }
       case 'back': if (ui.view === 'study') leaveStudy(); else go('deck'); break;
       case 'open-disc': openDisciplina(id, !!el.closest('#sidebar')); break;
       case 'dash-range': ui.dashRange = Number(el.dataset.range) || 30; render(); break;
       case 'dash-review': startDashSession((it, t) => isDue(it, t)); break;
       case 'dash-review-assunto': startDashSession((it, t) => it.assuntoId === id && isDue(it, t)); break;
-      case 'dash-new': startDashSession((it) => !(it.deck.srs && it.deck.srs[it.card.id]), { order: 'pdf' }); break;
+      case 'dash-new': startDashSession((it) => !(it.deck.srs && it.deck.srs[it.card.id]), { order: 'pdf', newLimit: true }); break;
+      case 'dash-new-extra': startDashSession((it) => !(it.deck.srs && it.deck.srs[it.card.id]), { order: 'pdf' }); break;
       case 'dash-all': startDashSession(() => true, { order: 'shuffle' }); break;
       case 'dash-attention': {
         const st = FlashSRS.computeStats(dashScope().items, { rangeDays: 7 });
@@ -2180,7 +2224,8 @@
       return; // durante a edição, atalhos de estudo ficam desligados
     }
     if (e.key === 'e' || e.key === 'E') { e.preventDefault(); startInlineEdit(session.flipped ? 'back' : 'front'); return; }
-    if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); flip(); }
+    // Como no Anki: Espaço/Enter mostra a resposta e, com a resposta à mostra, responde "Bom"
+    if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (session.flipped) rate('good'); else flip(); }
     else if (e.key === 'Escape') leaveStudy();
     else if (session.flipped) {
       const r = Object.entries(RATINGS).find(([, v]) => v.key === e.key);

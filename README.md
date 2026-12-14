@@ -2,8 +2,13 @@
 
 Importa PDFs de flashcards (tabelas de pergunta e resposta), ou recebe cartões escritos à mão,
 e organiza o estudo por **concurso › disciplina › assunto**. Cada assunto tem um PDF e quantos
-cartões próprios você quiser (antes ou depois do PDF). Funciona no computador, no celular e no tablet, e pode
-ser instalado na tela inicial. O acesso é protegido por usuário e senha.
+cartões próprios você quiser (antes ou depois do PDF). Funciona no computador, no celular e
+no tablet, e pode ser instalado na tela inicial. O acesso é protegido por usuário e senha.
+
+As revisões seguem as regras do Anki: algoritmo SM-2 com as opções padrão de um baralho novo
+(etapas de 1 e 10 min, graduação em 1 dia, "Fácil" em 4 dias, facilidade inicial de 250%,
+20 cartões novos por dia em cada assunto) e os botões De novo, Difícil, Bom e Fácil (teclas 1 a 4).
+Os detalhes estão em `srs.js`.
 
 ## Usuários e senhas
 
