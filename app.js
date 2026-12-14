@@ -519,7 +519,9 @@
       const loc = ui.assuntoId && locate(ui.assuntoId);
       if (loc) parts.push(loc.concurso.nome, loc.disciplina.nome, loc.assunto.nome);
       const deck = ui.deckId && db.decks[ui.deckId];
-      if (deck && ui.view !== 'assunto') parts.push(deck.title);
+      // Cartões só criados à mão não têm título próprio (seria o nome do assunto de novo)
+      if (deck && ui.view !== 'assunto' && deck.fileName) parts.push(deck.title);
+      else if (deck && ui.view !== 'assunto' && !loc) parts.push(deck.title);
     }
     crumbs.innerHTML = parts.map((p) => `<span>${esc(p)}</span>`).join('');
   }
@@ -575,11 +577,11 @@
       app.innerHTML = `
         <div class="empty-state">
           <h1>Organize seus flashcards por concurso</h1>
-          <p>Crie o concurso, as disciplinas e os assuntos no menu lateral.<br>Depois, importe o PDF de flashcards dentro do assunto.</p>
+          <p>Crie o concurso, as disciplinas e os assuntos no menu lateral.<br>Depois, importe o PDF de flashcards ou crie os cartões dentro do assunto.</p>
           <div class="steps">
             <div class="step"><b>1. Concurso</b>Ex.: TJ-SP Escrevente</div>
             <div class="step"><b>2. Disciplina</b>Ex.: Língua Portuguesa</div>
-            <div class="step"><b>3. Assunto</b>Ex.: Morfologia → importe o PDF</div>
+            <div class="step"><b>3. Assunto</b>Ex.: Morfologia → importe o PDF ou crie os cartões</div>
           </div>
           <button class="btn primary" data-action="new" data-kind="concurso" type="button">Criar meu primeiro concurso</button>
         </div>`;
@@ -618,7 +620,7 @@
             ${discs.length ? `<div class="ov-grid">${discs.map(({ d, total, counts }) => `
               <button class="ov-card" data-action="open-disc" data-id="${d.id}" type="button">
                 <div class="a">${esc(d.nome)}</div>
-                <div class="n">${total ? plural(total, 'cartão', 'cartões') + ` · ${Math.round((counts.dominado / total) * 100)}% dominados` : 'Nenhum PDF importado ainda'}</div>
+                <div class="n">${total ? plural(total, 'cartão', 'cartões') + ` · ${Math.round((counts.dominado / total) * 100)}% dominados` : 'Nenhum cartão ainda'}</div>
                 ${total ? `<div class="ov-bar" data-disc="${d.id}"></div>` : ''}
                 ${counts.revisar ? `<div class="due-chip"><span aria-hidden="true">⏰</span> ${plural(counts.revisar, 'para revisar', 'para revisar')}</div>` : ''}
               </button>`).join('')}</div>`
@@ -701,7 +703,7 @@
       app.innerHTML = `${head}
         <div class="empty-state">
           <h2>Ainda não há cartões nesta disciplina</h2>
-          <p>Importe um PDF de flashcards em um dos assuntos para acompanhar aqui a evolução e as revisões.</p>
+          <p>Importe um PDF de flashcards ou crie cartões em um dos assuntos para acompanhar aqui a evolução e as revisões.</p>
           <div class="row" style="justify-content:center">
             ${disc.assuntos.map((a) => `<button class="btn" data-action="open-assunto" data-id="${a.id}" type="button">${esc(a.nome)}</button>`).join('')}
             <button class="btn primary" data-action="new" data-kind="assunto" data-parent="${disc.id}" type="button">＋ Novo assunto</button>
@@ -800,8 +802,8 @@
               <tr>
                 <td><button class="link-btn" data-action="open-assunto" data-id="${as.id}" type="button">${esc(as.nome)}</button>
                   <div class="muted small">sem flashcards</div></td>
-                <td colspan="2" class="muted small">Importe o PDF de flashcards deste assunto.</td><td class="col-wide"></td><td class="col-wide"></td>
-                <td class="num"><button class="btn small" data-action="open-assunto" data-id="${as.id}" type="button">Importar PDF</button></td>
+                <td colspan="2" class="muted small">Importe o PDF de flashcards ou crie os cartões.</td><td class="col-wide"></td><td class="col-wide"></td>
+                <td class="num"><button class="btn small" data-action="open-assunto" data-id="${as.id}" type="button">Adicionar cartões</button></td>
               </tr>`;
               return `
               <tr>
@@ -997,6 +999,7 @@
     }
 
     app.innerHTML = `${head}
+      <div class="start-choices">
       <div class="drop" id="drop">
         <h2>Importar flashcards em PDF</h2>
         <p>${msg && !msg.error ? esc(msg.text) : isTouch()
@@ -1005,6 +1008,12 @@
         ${msg && !msg.error ? '' : '<button class="btn primary" data-action="pick" type="button">Escolher PDF</button>'}
         ${msg && msg.error ? `<div class="error">${esc(msg.text)}</div>` : ''}
         <p class="note drop-note">Cada assunto recebe um arquivo de flashcards. Depois de importado, é só clicar no assunto para estudar.</p>
+      </div>
+      <div class="manual-box">
+        <h2>Criar cartões manualmente</h2>
+        <p>Escreva a pergunta (frente) e a resposta (verso) de cada cartão. Se quiser, importe o PDF deste assunto depois: os seus cartões continuam lá.</p>
+        <button class="btn primary" data-action="add-card" type="button">＋ Adicionar cartão</button>
+      </div>
       </div>`;
 
     const drop = document.getElementById('drop');
@@ -1023,20 +1032,48 @@
     const assuntoId = ui.assuntoId;
     const loc = locate(assuntoId);
     if (!loc) return;
-    if (decksOf(loc.assunto).length) {
-      // O assunto já tem flashcards: não aceita outro PDF (para trocar, exclua os atuais antes)
-      alert('Este assunto já tem flashcards importados. Para usar outro PDF, clique em “Excluir estes flashcards” no fim da tela dos flashcards.');
+    const current = decksOf(loc.assunto).map((id) => db.decks[id]);
+    // Só cartões criados à mão: o PDF entra no mesmo baralho, junto com eles
+    const manualDeck = current.length === 1 && !current[0].fileName ? current[0] : null;
+    if (current.length && !manualDeck) {
+      // O assunto já tem um PDF: não aceita outro (para trocar, exclua os atuais antes)
+      alert('Este assunto já tem flashcards importados de um PDF. Para usar outro PDF, clique em “Excluir estes flashcards” no fim da tela dos flashcards.');
       return;
     }
-    ui.message = { text: 'Lendo “' + file.name + '”…' };
-    render();
+    if (!manualDeck) {
+      ui.message = { text: 'Lendo “' + file.name + '”…' };
+      render();
+    }
     try {
       const data = new Uint8Array(await file.arrayBuffer());
       const parsed = await FlashParser.parsePdf(pdfjsLib, data);
       const total = parsed.sections.reduce((n, s) => n + s.cards.length, 0);
+      if (!total && manualDeck) {
+        alert('Não encontrei tabelas de flashcards neste PDF. O app espera tabelas de duas colunas (frente e verso), como no modelo.');
+        return;
+      }
       if (!total) {
         ui.message = { text: 'Não encontrei tabelas de flashcards neste PDF. O app espera tabelas de duas colunas (frente e verso), como no modelo.', error: true };
         return render();
+      }
+      if (manualDeck) {
+        const base = manualDeck.sections.length;
+        Object.assign(manualDeck, {
+          fileName: file.name,
+          fileSize: file.size,
+          title: parsed.title || file.name.replace(/\.pdf$/i, ''),
+          subtitle: parsed.subtitle,
+          pdfAt: new Date().toISOString(),
+        });
+        // Ids dos cartões do PDF ganham o prefixo "p" para não coincidir com os já existentes
+        for (const sec of parsed.sections) {
+          for (const c of sec.cards) c.id = 'p' + c.id;
+          manualDeck.sections.push(sec);
+        }
+        selectNewSections(manualDeck, base);
+        persist();
+        ui.message = null;
+        return go('deck', { assuntoId, deckId: manualDeck.id, discId: loc.disciplina.id });
       }
       const id = uid();
       loc.assunto.decks = []; // remove referências a PDFs que já não existem
@@ -1059,6 +1096,7 @@
       go('deck', { assuntoId, deckId: id, discId: loc.disciplina.id });
     } catch (err) {
       console.error(err);
+      if (manualDeck) { alert('Não foi possível ler o PDF: ' + err.message); return; }
       ui.message = { text: 'Não foi possível ler o PDF: ' + err.message, error: true };
       render();
     }
@@ -1072,7 +1110,7 @@
   function deleteDeck(id) {
     const d = db.decks[id];
     const loc = locateDeck(id);
-    if (!d || !confirm(`Excluir os flashcards “${d.title}” e o histórico de estudo?\n\nDepois disso o assunto fica vazio e você pode importar outro PDF.`)) return;
+    if (!d || !confirm(`Excluir os flashcards “${d.title}” e o histórico de estudo?\n\nDepois disso o assunto fica vazio e você pode importar outro PDF ou criar cartões.`)) return;
     delete db.decks[id];
     db.deleted[id] = Date.now();
     if (loc) loc.assunto.decks = loc.assunto.decks.filter((x) => x !== id);
@@ -1112,6 +1150,7 @@
     const selected = new Set(deck.selected || sections.map((_, i) => i));
     const plan = planSteps(deck);
     const totals = { facil: 0, medio: 0, dificil: 0, novo: 0 };
+    const manualCount = sections.reduce((n, s) => n + s.cards.filter((c) => c.manual).length, 0);
 
     const sectionRows = sections.map((s, i) => {
       const st = sectionStats(deck, s);
@@ -1134,7 +1173,7 @@
     const middle = `
       <div class="panel">
         <h3>Estudar por seção</h3>
-        <p class="chart-sub">Escolha as seções do PDF e estude na ordem que preferir</p>
+        <p class="chart-sub">Escolha as seções${deck.fileName ? ' do PDF' : ''} e estude na ordem que preferir</p>
         <div class="row" style="margin-bottom:10px">
           <button class="btn link" data-action="sel-all" type="button">Marcar todas</button>
           <button class="btn link" data-action="sel-none" type="button">Desmarcar todas</button>
@@ -1153,6 +1192,7 @@
         <div class="row">
           <button class="btn primary" data-action="study" type="button">Estudar cartões</button>
           <button class="btn" data-action="table" type="button">Ver e editar cartões</button>
+          <button class="btn" data-action="add-card" type="button">＋ Adicionar cartão</button>
         </div>
       </div>`;
 
@@ -1171,12 +1211,29 @@
       </div>` : ''}
 
       <div class="deck-foot">
-        <span class="muted small">Arquivo: ${esc(deck.fileName)} · importado em ${fmtDate(FlashSRS.dateOf(Date.parse(deck.importedAt)))}</span>
+        <span class="muted small">${deck.fileName
+          ? `Arquivo: ${esc(deck.fileName)} · importado em ${fmtDate(FlashSRS.dateOf(Date.parse(deck.pdfAt || deck.importedAt)))}`
+          : `Cartões criados por você · desde ${fmtDate(FlashSRS.dateOf(Date.parse(deck.importedAt)))}`}${manualCount && deck.fileName ? ` · ${plural(manualCount, 'cartão criado', 'cartões criados')} por você` : ''}</span>
+        ${deck.fileName ? '' : '<button class="btn link" data-action="pick" type="button">⤒ Importar PDF de flashcards</button>'}
         <button class="btn link danger" data-action="delete-deck" data-id="${esc(deck.id)}" type="button">Excluir estes flashcards</button>
       </div>`;
 
+    if (!sections.length) {
+      // Baralho sem cartões (todos foram excluídos): oferece criar ou importar
+      const empty = `
+      <div class="empty-state">
+        <h2>Ainda não há cartões neste assunto</h2>
+        <p>Crie os cartões escrevendo a frente e o verso${deck.fileName ? '' : ' ou importe um PDF de flashcards'}.</p>
+        <div class="row" style="justify-content:center">
+          <button class="btn primary" data-action="add-card" type="button">＋ Adicionar cartão</button>
+          ${deck.fileName ? '' : '<button class="btn" data-action="pick" type="button">Importar PDF</button>'}
+        </div>
+      </div>`;
+      return renderDashboard({ subtitle: deck.fileName ? deck.title : '', middle: empty, foot });
+    }
+
     // Mesmo painel de informações da disciplina, só com os cartões deste assunto
-    renderDashboard({ subtitle: deck.title, middle, foot, after: bindSections });
+    renderDashboard({ subtitle: deck.fileName ? deck.title : '', middle, foot, after: bindSections });
   }
 
   function bindSections() {
@@ -1335,7 +1392,7 @@
 
   function tableRowHtml(section, c) {
     return `<tr data-card="${esc(c.id)}">
-      <td data-label="${esc(section.headers[0])}">${c.num ? esc(c.num) + '. ' : ''}${esc(c.front)}${editedTag(c)}</td>
+      <td data-label="${esc(section.headers[0])}">${c.num ? esc(c.num) + '. ' : ''}${esc(c.front)}${editedTag(c)}${c.manual ? ' <span class="tag-edited tag-manual" title="Cartão criado por você">seu</span>' : ''}</td>
       <td class="answer" data-label="${esc(section.headers[1])}"><span>${esc(c.back)}</span></td>
       <td class="edit-cell"><button class="icon-btn" data-action="edit-card" data-id="${esc(c.id)}" type="button" title="Editar cartão" aria-label="Editar cartão">✎</button></td>
     </tr>`;
@@ -1348,8 +1405,12 @@
         <button class="btn link" data-action="back" type="button">← Voltar</button>
         <label><input type="checkbox" id="hide-answers" checked> Cobrir respostas (${isTouch() ? 'toque' : 'clique'} para revelar)</label>
       </div>
-      <p class="note" style="margin:0 0 20px">Use o ✎ de cada linha para corrigir a frente ou o verso de um cartão.</p>
+      <div class="table-intro">
+        <p class="note">Use o ✎ de cada linha para corrigir ou excluir um cartão.</p>
+        <button class="btn primary" data-action="add-card" type="button">＋ Adicionar cartão</button>
+      </div>
       <div id="tables" class="hide-answers">
+        ${deck.sections.length ? '' : '<p class="muted">Ainda não há cartões neste assunto.</p>'}
         ${deck.sections.map((s) => `
           <section class="table-section">
             <h2>${esc(s.title)}</h2>
@@ -1397,7 +1458,7 @@
   }
 
   /** Abre a janela de edição da frente e do verso. onSaved(card) é chamado depois de salvar. */
-  function openCardEditor(deckId, cardId, onSaved) {
+  function openCardEditor(deckId, cardId, onSaved, onDeleted) {
     const deck = db.decks[deckId];
     const found = deck && findCard(deck, cardId);
     if (!found) return;
@@ -1420,6 +1481,7 @@
           ${card.orig ? `<p class="modal-note">Cartão editado. Original do PDF:<br><b>${esc(card.orig.front)}</b> → ${esc(card.orig.back)}</p>` : ''}
           <div class="modal-actions">
             ${card.orig ? '<button type="button" class="btn link" data-edit="restore">Restaurar original</button>' : ''}
+            ${onDeleted ? '<button type="button" class="btn link danger" data-edit="delete">Excluir cartão</button>' : ''}
             <span class="spacer"></span>
             <button type="button" class="btn" data-edit="cancel">Cancelar</button>
             <button type="submit" class="btn primary">Salvar</button>
@@ -1458,6 +1520,12 @@
       const btn = e.target.closest('[data-edit]');
       if (!btn) return;
       if (btn.dataset.edit === 'cancel') close();
+      if (btn.dataset.edit === 'delete') {
+        if (!confirm('Excluir este cartão e o histórico de estudo dele?')) return;
+        deleteCard(deckId, card.id);
+        close();
+        onDeleted(card);
+      }
       if (btn.dataset.edit === 'restore') {
         front.value = card.orig.front;
         back.value = card.orig.back;
@@ -1571,6 +1639,11 @@
   }
 
   function editCardInTable(cardId) {
+    const onDeleted = () => {
+      const y = window.scrollY;
+      render();
+      window.scrollTo(0, y);
+    };
     openCardEditor(ui.deckId, cardId, (card) => {
       const row = app.querySelector(`tr[data-card="${CSS.escape(card.id)}"]`);
       const { section } = findCard(db.decks[ui.deckId], card.id);
@@ -1582,7 +1655,213 @@
         fresh.classList.add('just-saved');
         setTimeout(() => fresh.classList.remove('just-saved'), 1600);
       }
+    }, onDeleted);
+  }
+
+  /* =================== Cartões criados à mão =================== */
+  const MANUAL_SECTION = 'Meus cartões';
+
+  /** Seções novas (a partir de deck.sections[base]) entram na seleção de estudo, se houver uma. */
+  function selectNewSections(deck, base) {
+    if (!Array.isArray(deck.selected)) return;
+    const study = studySections(deck);
+    deck.sections.slice(base).forEach((sec) => {
+      const i = study.indexOf(sec);
+      if (i >= 0 && !deck.selected.includes(i)) deck.selected.push(i);
     });
+  }
+
+  /** Baralho do assunto; se ainda não houver (nem PDF nem cartões), cria um vazio. */
+  function ensureDeck(assuntoId) {
+    const loc = locate(assuntoId);
+    const existing = decksOf(loc.assunto);
+    if (existing.length) return db.decks[existing[0]];
+    const id = uid();
+    loc.assunto.decks = [id];
+    db.decks[id] = {
+      id,
+      fileName: null,
+      fileSize: 0,
+      title: loc.assunto.nome,
+      subtitle: '',
+      sections: [],
+      importedAt: new Date().toISOString(),
+      ratings: {},
+      srs: {},
+      log: [],
+      studyDays: [],
+      selected: null,
+    };
+    return db.decks[id];
+  }
+
+  /** Exclui um cartão (fica registrado para a exclusão valer também nos outros aparelhos). */
+  function deleteCard(deckId, cardId) {
+    const deck = db.decks[deckId];
+    const found = deck && findCard(deck, cardId);
+    if (!found) return;
+    const { section } = found;
+    section.cards = section.cards.filter((c) => c.id !== cardId);
+    delete deck.srs[cardId];
+    delete deck.ratings[cardId];
+    db.deleted[deckId + ':' + cardId] = Date.now();
+    if (!section.cards.length) {
+      // Seção vazia sai da lista; a seleção de estudo é por posição, então é refeita
+      const study = studySections(deck);
+      const gone = study.indexOf(section);
+      deck.sections = deck.sections.filter((s) => s !== section);
+      if (Array.isArray(deck.selected) && gone >= 0) {
+        deck.selected = deck.selected.filter((i) => i !== gone).map((i) => (i > gone ? i - 1 : i));
+      }
+    }
+    persist();
+  }
+
+  /**
+   * Janela para escrever cartões novos no assunto aberto. Fica aberta depois de salvar,
+   * para escrever vários em seguida; ao fechar, a tela é atualizada.
+   */
+  function openCardAdder() {
+    const assuntoId = ui.assuntoId || (ui.deckId && locateDeck(ui.deckId) && locateDeck(ui.deckId).assunto.id);
+    const loc = assuntoId && locate(assuntoId);
+    if (!loc) return;
+    const existingDeck = decksOf(loc.assunto).map((id) => db.decks[id])[0] || null;
+    const sections = existingDeck ? studySections(existingDeck) : [];
+    const returnFocus = document.activeElement;
+    let added = 0;
+
+    // Seção sugerida: a última usada neste baralho, senão "Meus cartões"
+    const lastTitle = (existingDeck && existingDeck.lastAddSection) || MANUAL_SECTION;
+    let preset = sections.findIndex((s) => s.title === lastTitle);
+    if (preset < 0) preset = sections.findIndex((s) => s.title === MANUAL_SECTION);
+    const options = sections.map((s, i) =>
+      `<option value="${i}" ${i === preset ? 'selected' : ''}>${esc(s.title)} (${plural(s.cards.length, 'cartão', 'cartões')})</option>`).join('');
+
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-backdrop';
+    wrap.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="add-title">
+        <h2 id="add-title">Novo cartão</h2>
+        <div class="modal-sub">${esc(loc.disciplina.nome)} · ${esc(loc.assunto.nome)}</div>
+        <form id="add-form" novalidate>
+          ${sections.length ? `
+          <label for="add-section">Seção</label>
+          <select id="add-section">
+            ${options}
+            <option value="new" ${preset < 0 ? 'selected' : ''}>＋ Nova seção…</option>
+          </select>` : ''}
+          <div id="add-new-wrap" ${sections.length && preset >= 0 ? 'hidden' : ''}>
+            <label for="add-new-section">${sections.length ? 'Nome da nova seção' : 'Seção (opcional)'}</label>
+            <input id="add-new-section" type="text" maxlength="120" value="${esc(MANUAL_SECTION)}">
+          </div>
+          <label for="add-front" id="add-front-label">Frente</label>
+          <textarea id="add-front" rows="2" placeholder="Pergunta ou termo"></textarea>
+          <label for="add-back" id="add-back-label">Verso</label>
+          <textarea id="add-back" rows="3" placeholder="Resposta"></textarea>
+          <div class="modal-error" id="add-error" role="alert" hidden></div>
+          <div class="modal-ok" id="add-ok" role="status" hidden></div>
+          <div class="modal-actions">
+            <span class="spacer"></span>
+            <button type="button" class="btn" data-add="close">Fechar</button>
+            <button type="submit" class="btn primary">Salvar cartão</button>
+          </div>
+          <p class="modal-hint muted small">${isTouch() ? 'Depois de salvar, a janela continua aberta para o próximo cartão.' : 'Ctrl+Enter salva. A janela continua aberta para o próximo cartão.'}</p>
+        </form>
+      </div>`;
+    document.body.appendChild(wrap);
+    document.body.classList.add('modal-open');
+
+    const $ = (sel) => wrap.querySelector(sel);
+    const front = $('#add-front'), back = $('#add-back'), error = $('#add-error'), ok = $('#add-ok');
+    const select = $('#add-section'), newWrap = $('#add-new-wrap'), newName = $('#add-new-section');
+    const grow = (ta) => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, window.innerHeight * 0.3) + 'px'; };
+    [front, back].forEach((ta) => ta.addEventListener('input', () => { grow(ta); ok.hidden = true; }));
+
+    // Os rótulos acompanham os títulos das colunas da seção escolhida (ex.: Pergunta / Resposta)
+    const syncLabels = () => {
+      const sec = select && select.value !== 'new' ? sections[+select.value] : null;
+      $('#add-front-label').textContent = sec ? sec.headers[0] : 'Frente';
+      $('#add-back-label').textContent = sec ? sec.headers[1] : 'Verso';
+      if (select) newWrap.hidden = select.value !== 'new';
+    };
+    if (select) select.addEventListener('change', () => { syncLabels(); if (select.value === 'new') newName.select(); });
+    syncLabels();
+
+    const close = () => {
+      if ((normalizeText(front.value) || normalizeText(back.value)) &&
+        !confirm('O cartão que você está escrevendo ainda não foi salvo. Fechar mesmo assim?')) return;
+      wrap.remove();
+      document.body.classList.remove('modal-open');
+      if (added) {
+        const y = window.scrollY;
+        render();
+        window.scrollTo(0, y);
+      } else if (returnFocus && returnFocus.focus) returnFocus.focus();
+    };
+
+    const save = () => {
+      const f = normalizeText(front.value), b = normalizeText(back.value);
+      if (!f || !b) {
+        error.textContent = 'Preencha a frente e o verso do cartão.';
+        error.hidden = false;
+        ok.hidden = true;
+        (f ? back : front).focus();
+        return;
+      }
+      const deck = ensureDeck(loc.assunto.id);
+      let section;
+      if (select && select.value !== 'new') section = sections[+select.value];
+      else {
+        const title = normalizeText(newName.value) || MANUAL_SECTION;
+        section = studySections(deck).find((s) => s.title.toLowerCase() === title.toLowerCase());
+        if (!section) {
+          section = { id: 'm' + uid(), title, headers: ['Frente', 'Verso'], cards: [], notes: [], manual: true };
+          const base = deck.sections.length;
+          deck.sections.push(section);
+          selectNewSections(deck, base);
+          // A partir de agora a seção aparece na lista, já escolhida
+          if (select) {
+            sections.push(section);
+            const opt = new Option(`${title} (0 cartões)`, String(sections.length - 1));
+            select.insertBefore(opt, select.querySelector('option[value="new"]'));
+            select.value = opt.value;
+            syncLabels();
+          }
+        }
+      }
+      section.cards.push({ id: 'm' + uid(), front: f, back: b, manual: true, createdAt: Date.now() });
+      deck.lastAddSection = section.title;
+      persist();
+      added++;
+      if (select) {
+        const opt = select.querySelector(`option[value="${sections.indexOf(section)}"]`);
+        if (opt) opt.textContent = `${section.title} (${plural(section.cards.length, 'cartão', 'cartões')})`;
+      }
+      front.value = '';
+      back.value = '';
+      [front, back].forEach(grow);
+      error.hidden = true;
+      ok.textContent = `✓ Cartão salvo em “${section.title}”${added > 1 ? ` (${added} nesta janela)` : ''}. Escreva o próximo ou feche a janela.`;
+      ok.hidden = false;
+      front.focus();
+    };
+
+    $('#add-form').addEventListener('submit', (e) => { e.preventDefault(); save(); });
+    wrap.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-add]');
+      if (btn && btn.dataset.add === 'close') close();
+    });
+    wrap.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+      else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
+      else if (e.key === 'Tab') {
+        const items = [...wrap.querySelectorAll('select, input:not([hidden]), textarea, button')].filter((x) => x.offsetParent);
+        const first = items[0], last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    });
+    if (!isTouch()) front.focus();
   }
 
   /* =================== Backup (passar dados entre aparelhos) =================== */
@@ -1808,6 +2087,7 @@
       case 'delete-deck': deleteDeck(id); break;
       case 'back-assunto': backFromDeck(); break;
       case 'pick': fileInput.click(); break;
+      case 'add-card': openCardAdder(); break;
       case 'sel-all': setAllSections(true); break;
       case 'sel-none': setAllSections(false); break;
       case 'study':

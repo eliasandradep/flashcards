@@ -616,3 +616,27 @@ body.modal-open { overflow: hidden; }
 .sync-status { font-size: 12px; line-height: 1.4; color: var(--muted); margin-bottom: 10px; padding: 6px 8px; border-radius: 6px; background: var(--stripe); }
 .sync-status.ok { color: #1d5c3c; background: #e6f3ec; }
 .sync-status.warn { color: #7a4a00; background: #fdf1dc; }
+
+/* =================== Cartões criados à mão =================== */
+.start-choices { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; align-items: stretch; }
+.manual-box {
+  border: 1px solid var(--line); border-radius: var(--radius); background: #fff;
+  padding: 44px 24px; text-align: center; display: flex; flex-direction: column; align-items: center;
+}
+.manual-box h2 { font-size: 20px; }
+.manual-box p { color: var(--muted); margin: 10px 0 22px; line-height: 1.5; }
+@media (max-width: 760px) {
+  .start-choices { grid-template-columns: 1fr; }
+  .manual-box { padding: 28px 16px; }
+}
+.table-intro { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 20px; }
+.table-intro .note { margin: 0; }
+.tag-manual { background: #eef5ee; color: #2a6a48; }
+.modal select, .modal input[type="text"] {
+  width: 100%; min-height: 44px; font: inherit; font-size: 16px; color: inherit; background: #fff;
+  padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; outline: none;
+}
+.modal select:focus, .modal input[type="text"]:focus { border-color: var(--navy-2); box-shadow: 0 0 0 3px rgba(36, 80, 127, .15); }
+.modal-ok { margin-top: 12px; background: #e9f5ee; color: #1f6a43; border-radius: 8px; padding: 9px 12px; font-size: 14px; }
+.modal-hint { margin: 10px 0 0; text-align: right; }
+@media (max-width: 640px) { .modal-hint { text-align: left; } }

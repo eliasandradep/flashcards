@@ -6,8 +6,10 @@
  *   - Concursos, disciplinas e assuntos: une as duas árvores pelo id. A ordem e os nomes vêm da
  *     versão salva por último; itens criados só de um lado entram no fim da lista.
  *   - Exclusões ficam registradas em data.deleted ({ id: quando }) e valem para os dois lados.
- *   - Flashcards (PDF): une a agenda de revisão e o histórico dos dois lados. Para cada cartão,
+ *   - Flashcards: une a agenda de revisão e o histórico dos dois lados. Para cada cartão,
  *     vale a avaliação mais recente; o texto editado mais recentemente prevalece.
+ *   - Cartões criados de um lado só entram no outro; cartões excluídos (data.deleted com a chave
+ *     "deckId:cardId") saem dos dois.
  *
  * Dados sincronizados: { concursos, decks, deleted, savedAt }  (db.ui é de cada aparelho).
  */
@@ -25,8 +27,32 @@
     return out;
   }
 
-  function mergeDeck(w, l) {
+  const sectionKey = (s) => s.id || 't:' + s.title;
+
+  function mergeDeck(w, l, cardGone) {
     const deck = clone(w);
+    // Um dos lados importou o PDF depois de criar cartões à mão: fica com os dados do arquivo
+    if (!deck.fileName && l.fileName) {
+      for (const k of ['fileName', 'fileSize', 'title', 'subtitle', 'pdfAt']) if (k in l) deck[k] = l[k];
+    }
+    // Cartões que só existem do outro lado (criados lá) entram na mesma seção
+    const have = new Set();
+    for (const s of deck.sections || []) for (const c of s.cards || []) have.add(c.id);
+    for (const ls of l.sections || []) {
+      const extra = (ls.cards || []).filter((c) => !have.has(c.id) && !cardGone(c.id));
+      if (!extra.length) continue;
+      let target = (deck.sections || []).find((s) => sectionKey(s) === sectionKey(ls));
+      if (!target) {
+        target = { ...clone(ls), cards: [] };
+        deck.sections = deck.sections || [];
+        deck.sections.push(target);
+      }
+      target.cards.push(...clone(extra));
+    }
+    // Cartões excluídos em qualquer lado saem; seções que ficaram vazias também
+    deck.sections = (deck.sections || [])
+      .map((s) => ({ ...s, cards: (s.cards || []).filter((c) => !cardGone(c.id)) }))
+      .filter((s) => s.cards.length);
     // Texto dos cartões: vale a edição mais recente
     const other = new Map();
     for (const s of l.sections || []) for (const c of s.cards || []) other.set(c.id, c);
@@ -83,7 +109,7 @@
     for (const id of ids) {
       if (gone(id)) continue;
       const w = (W.decks || {})[id], l = (L.decks || {})[id];
-      decks[id] = w && l ? mergeDeck(w, l) : clone(w || l);
+      decks[id] = w && l ? mergeDeck(w, l, (cardId) => gone(id + ':' + cardId)) : clone(w || l);
     }
     // Assunto não aponta para PDF que não existe
     for (const c of concursos) for (const d of c.disciplinas) for (const a of d.assuntos) {

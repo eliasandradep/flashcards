@@ -1,7 +1,8 @@
 # Flashcards para concursos
 
-Importa PDFs de flashcards (tabelas de pergunta e resposta) e organiza o estudo por
-**concurso › disciplina › assunto**. Funciona no computador, no celular e no tablet, e pode
+Importa PDFs de flashcards (tabelas de pergunta e resposta), ou recebe cartões escritos à mão,
+e organiza o estudo por **concurso › disciplina › assunto**. Cada assunto tem um PDF e quantos
+cartões próprios você quiser (antes ou depois do PDF). Funciona no computador, no celular e no tablet, e pode
 ser instalado na tela inicial. O acesso é protegido por usuário e senha.
 
 ## Usuários e senhas
